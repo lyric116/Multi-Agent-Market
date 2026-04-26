@@ -1045,9 +1045,11 @@ class AdvisorAgent(BaseAgent):
 
         if news_sentiment == "positive" and news_intensity >= 0.025:
             confidence = max(20, confidence - 8)
+            reason = f"{reason.rstrip('。')}，同时新闻情绪偏正面，强化了当前判断。"
             risk = f"{risk.rstrip('。')}，同时需警惕新闻情绪过热带来的追涨风险。"
         elif news_sentiment == "negative" and news_intensity >= 0.025:
             confidence = max(20, confidence - 5)
+            reason = f"{reason.rstrip('。')}，同时负面新闻正在压制风险偏好。"
             risk = f"{risk.rstrip('。')}，同时需警惕恐慌性抛压后的技术反弹。"
 
         if spread_ratio >= 0.01:
@@ -1056,6 +1058,16 @@ class AdvisorAgent(BaseAgent):
         if risk_indicators.get("abnormal_trade_flag"):
             confidence = max(20, confidence - 5)
             risk = f"{risk.rstrip('。')}，近期成交异常放大，说明短时噪声可能增强。"
+
+        bull_view, bear_view = self._collect_debate_views(symbol, recent_traces)
+        if bull_view:
+            reason = f"{reason.rstrip('。')} 多头补充：{bull_view}"
+        if bear_view:
+            counter_view = bear_view
+        debate_summary = {
+            "bull_view": bull_view,
+            "bear_view": bear_view,
+        }
 
         stop_loss, take_profit = self._build_guardrails(price_value, action)
         confidence = max(20, min(80, confidence))
@@ -1088,6 +1100,7 @@ class AdvisorAgent(BaseAgent):
             "status": "ok",
             "analysis_mode": "heuristic_fallback",
             "updated_step": self.step_count,
+            "debate_summary": debate_summary,
             "indicators": indicators,
         }
 
@@ -1116,3 +1129,23 @@ class AdvisorAgent(BaseAgent):
         )
         top_agent, top_value = ranked[0]
         return f"{top_agent} 组合价值 {top_value:.2f}"
+
+    def _collect_debate_views(
+        self,
+        symbol: str,
+        recent_traces: List[Dict[str, Any]],
+    ) -> tuple[str | None, str | None]:
+        bull_view = None
+        bear_view = None
+        for trace in reversed(recent_traces):
+            agent_type = str(trace.get("agent_type") or "")
+            response = str(trace.get("final_response") or "").strip()
+            if not response or symbol not in response:
+                continue
+            if bull_view is None and agent_type == "BullAgent":
+                bull_view = response
+            if bear_view is None and agent_type == "BearAgent":
+                bear_view = response
+            if bull_view and bear_view:
+                break
+        return bull_view, bear_view

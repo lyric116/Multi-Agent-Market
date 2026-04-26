@@ -20,6 +20,7 @@ class LLMExperimentConfig(BaseModel):
     enable_evaluator_agent: bool = False
     llm_allow_live_trading: bool = False
     llm_max_tool_calls: int = Field(default=3, ge=1, le=10)
+    fallback_mode: str = "error"
 
 
 class ExperimentConfig(BaseModel):
@@ -81,4 +82,3 @@ class ExperimentConfig(BaseModel):
             return Path(self.output_path)
         safe_name = self.experiment_name.replace(" ", "_")
         return Path("outputs") / "experiments" / f"{safe_name}_{self.random_seed}.json"
-

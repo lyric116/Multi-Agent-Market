@@ -14,6 +14,7 @@ from src import Exchange, Simulation
 from src.agents.ReActAgents import AdvisorAgent, EvaluatorAgent, NewsAgent, RiskAgent, StrategyAgent
 from src.agents.SimpleAgents import MarketMakerAgent, MomentumAgent, RandomAgent
 from src.agents.llm_factory import LLMConfig
+from src.agents.showcase_agents import BearAgent, BullAgent, MockEvaluatorAgent, MockStrategyAgent
 from src.agents.tool.create_tools import create_all_tools
 from src.data import DataFeed, DataLoader
 from src.data.NewsGenerator import NewsGenerator
@@ -72,11 +73,24 @@ class ExperimentRunner:
         trace_agents: List[Any] = []
         background_agents: List[Any] = []
         advisor_agents: List[Any] = []
+        pre_advisor_agents: List[Any] = []
+        post_advisor_agents: List[Any] = []
+        portfolio_agent_ids: List[str] = []
         trace_history: List[Dict[str, Any]] = []
         advisor_history: List[Dict[str, Any]] = []
         advisor_context: Dict[str, List[Dict[str, Any]]] = {"traces": []}
 
-        self._register_rule_agents(sim, exchange, self.config.agents)
+        configured_agents = self._register_configured_agents(
+            sim=sim,
+            exchange=exchange,
+            news_generator=news_generator,
+            advisor_history_provider=lambda: list(advisor_history),
+            agent_specs=self.config.agents,
+        )
+        trace_agents.extend(configured_agents["registered_trace_agents"])
+        pre_advisor_agents.extend(configured_agents["pre_advisor_agents"])
+        post_advisor_agents.extend(configured_agents["post_advisor_agents"])
+        portfolio_agent_ids.extend(configured_agents["portfolio_agent_ids"])
 
         if self.config.enable_risk:
             risk_agent = RiskAgent(
@@ -106,6 +120,10 @@ class ExperimentRunner:
                 exchange=exchange,
                 news_generator=news_generator,
                 trace_agents=trace_agents,
+                pre_advisor_agents=pre_advisor_agents,
+                post_advisor_agents=post_advisor_agents,
+                portfolio_agent_ids=portfolio_agent_ids,
+                advisor_history_provider=lambda: list(advisor_history),
             )
 
         snapshots: List[Dict[str, Any]] = []
@@ -114,12 +132,22 @@ class ExperimentRunner:
             step_snapshot = sim.step()
             for agent in background_agents:
                 agent.step()
+            for agent in pre_advisor_agents:
+                agent.step()
 
-            base_traces = self._extract_agent_traces(trace_agents, current_step=step_index + 1)
+            base_traces = self._extract_agent_traces(
+                trace_agents + pre_advisor_agents,
+                current_step=step_index + 1,
+            )
             advisor_context["traces"] = list(trace_history[-12:]) + list(base_traces)
             for advisor_agent in advisor_agents:
                 advisor_agent.step()
-            advisor_traces = self._extract_agent_traces(advisor_agents, current_step=step_index + 1)
+            for agent in post_advisor_agents:
+                agent.step()
+            advisor_traces = self._extract_agent_traces(
+                advisor_agents + post_advisor_agents,
+                current_step=step_index + 1,
+            )
             current_traces = list(base_traces) + list(advisor_traces)
             trace_history = self._append_history(trace_history, current_traces, limit=120)
 
@@ -139,14 +167,18 @@ class ExperimentRunner:
                     "spreads": step_snapshot.get("spreads", {}),
                     "volumes": step_snapshot.get("volumes", {}),
                     "depths": self._collect_depths(exchange),
-                    "agent_values": step_snapshot.get("agent_values", {}),
+                    "agent_values": self._filter_agent_values(
+                        step_snapshot.get("agent_values", {}),
+                        portfolio_agent_ids,
+                    ),
                     "advisor_cards": current_cards,
                 }
             )
 
         final_accounts = {
             agent_id: exchange.get_account(agent_id)
-            for agent_id in exchange.cash_balances
+            for agent_id in (portfolio_agent_ids or list(exchange.cash_balances.keys()))
+            if agent_id in exchange.cash_balances
         }
         metrics = build_experiment_metrics(
             config=self.config,
@@ -200,23 +232,73 @@ class ExperimentRunner:
             date_end=self.config.data_end,
         )
 
-    def _register_rule_agents(
+    def _register_configured_agents(
         self,
+        *,
         sim: Simulation,
         exchange: Exchange,
+        news_generator: NewsGenerator | None,
+        advisor_history_provider: Any,
         agent_specs: List[AgentSpec],
-    ) -> None:
+    ) -> Dict[str, List[Any]]:
+        registered_trace_agents: List[Any] = []
+        pre_advisor_agents: List[Any] = []
+        post_advisor_agents: List[Any] = []
+        portfolio_agent_ids: List[str] = []
+
         for spec in agent_specs:
             if not spec.enabled:
                 continue
-            agent = self._build_rule_agent(spec, exchange)
-            sim.register_agent(agent, agentId=spec.agent_id)
-            initial_position = int(spec.params.get("initial_position_per_symbol", 0) or 0)
-            if initial_position > 0:
-                for symbol in self.config.symbols:
-                    exchange.position_records[spec.agent_id][symbol] = initial_position
+            agent_type = spec.type.lower()
+            if agent_type in {"market_maker", "momentum", "random", "mock_strategy"}:
+                agent = self._build_trading_agent(spec, exchange, news_generator)
+                sim.register_agent(agent, agentId=spec.agent_id)
+                if callable(getattr(agent, "get_last_trace", None)):
+                    registered_trace_agents.append(agent)
+                portfolio_agent_ids.append(spec.agent_id)
+                initial_position = int(spec.params.get("initial_position_per_symbol", 0) or 0)
+                if initial_position > 0:
+                    for symbol in self.config.symbols:
+                        exchange.position_records[spec.agent_id][symbol] = initial_position
+                continue
 
-    def _build_rule_agent(self, spec: AgentSpec, exchange: Exchange) -> Any:
+            if agent_type in {"bull", "bear"}:
+                pre_advisor_agents.append(
+                    self._build_analysis_agent(
+                        spec,
+                        exchange,
+                        news_generator=news_generator,
+                        advisor_history_provider=advisor_history_provider,
+                    )
+                )
+                continue
+
+            if agent_type == "mock_evaluator":
+                post_advisor_agents.append(
+                    self._build_analysis_agent(
+                        spec,
+                        exchange,
+                        news_generator=news_generator,
+                        advisor_history_provider=advisor_history_provider,
+                    )
+                )
+                continue
+
+            raise ValueError(f"Unsupported agent type: {spec.type}")
+
+        return {
+            "registered_trace_agents": registered_trace_agents,
+            "pre_advisor_agents": pre_advisor_agents,
+            "post_advisor_agents": post_advisor_agents,
+            "portfolio_agent_ids": portfolio_agent_ids,
+        }
+
+    def _build_trading_agent(
+        self,
+        spec: AgentSpec,
+        exchange: Exchange,
+        news_generator: NewsGenerator | None,
+    ) -> Any:
         params = dict(spec.params)
         agent_type = spec.type.lower()
         if agent_type == "market_maker":
@@ -248,7 +330,52 @@ class ExperimentRunner:
                 trade_prob=float(params.get("trade_prob", 0.1)),
                 max_quantity=int(params.get("max_quantity", 10)),
             )
-        raise ValueError(f"Unsupported agent type: {spec.type}")
+        if agent_type == "mock_strategy":
+            return MockStrategyAgent(
+                agent_id=spec.agent_id,
+                exchange=exchange,
+                symbols=self.config.symbols,
+                news_generator=news_generator,
+                allow_live_trading=bool(params.get("allow_live_trading", True)),
+                order_size=int(params.get("order_size", 5)),
+                lookback_period=int(params.get("lookback_period", 3)),
+                momentum_threshold=float(params.get("momentum_threshold", 0.01)),
+            )
+        raise ValueError(f"Unsupported trading agent type: {spec.type}")
+
+    def _build_analysis_agent(
+        self,
+        spec: AgentSpec,
+        exchange: Exchange,
+        *,
+        news_generator: NewsGenerator | None,
+        advisor_history_provider: Any,
+    ) -> Any:
+        params = dict(spec.params)
+        agent_type = spec.type.lower()
+        if agent_type == "bull":
+            return BullAgent(
+                agent_id=spec.agent_id,
+                exchange=exchange,
+                symbols=self.config.symbols,
+                news_generator=news_generator,
+            )
+        if agent_type == "bear":
+            return BearAgent(
+                agent_id=spec.agent_id,
+                exchange=exchange,
+                symbols=self.config.symbols,
+                news_generator=news_generator,
+            )
+        if agent_type == "mock_evaluator":
+            return MockEvaluatorAgent(
+                agent_id=spec.agent_id,
+                exchange=exchange,
+                symbols=self.config.symbols,
+                advisor_history_provider=advisor_history_provider,
+                evaluation_lag=int(params.get("evaluation_lag", 2)),
+            )
+        raise ValueError(f"Unsupported analysis agent type: {spec.type}")
 
     def _register_llm_agents(
         self,
@@ -257,10 +384,39 @@ class ExperimentRunner:
         exchange: Exchange,
         news_generator: NewsGenerator | None,
         trace_agents: List[Any],
+        pre_advisor_agents: List[Any],
+        post_advisor_agents: List[Any],
+        portfolio_agent_ids: List[str],
+        advisor_history_provider: Any,
     ) -> None:
         llm_config = LLMConfig.from_env()
         if not llm_config.is_configured():
-            raise ValueError("LLM experiment requested but LLM environment is not configured")
+            if self.config.llm.fallback_mode != "mock":
+                raise ValueError("LLM experiment requested but LLM environment is not configured")
+            mock_strategy = MockStrategyAgent(
+                agent_id="strategy-agent-1",
+                exchange=exchange,
+                symbols=self.config.symbols,
+                news_generator=news_generator,
+                allow_live_trading=self.config.llm.llm_allow_live_trading,
+                order_size=5,
+                lookback_period=3,
+                momentum_threshold=0.01,
+            )
+            sim.register_agent(mock_strategy, agentId="strategy-agent-1")
+            trace_agents.append(mock_strategy)
+            portfolio_agent_ids.append("strategy-agent-1")
+            if self.config.llm.enable_evaluator_agent:
+                post_advisor_agents.append(
+                    MockEvaluatorAgent(
+                        agent_id="evaluator-agent-1",
+                        exchange=exchange,
+                        symbols=self.config.symbols,
+                        advisor_history_provider=advisor_history_provider,
+                        evaluation_lag=2,
+                    )
+                )
+            return
 
         strategy_tools = create_all_tools(
             exchange=exchange,
@@ -279,6 +435,7 @@ class ExperimentRunner:
         )
         sim.register_agent(strategy_agent, agentId="strategy-agent-1")
         trace_agents.append(strategy_agent)
+        portfolio_agent_ids.append("strategy-agent-1")
 
         if self.config.llm.enable_news_agent and news_generator is not None:
             news_agent = NewsAgent(
@@ -295,8 +452,7 @@ class ExperimentRunner:
                 llm_config=llm_config,
                 max_tool_calls=self.config.llm.llm_max_tool_calls,
             )
-            sim.register_agent(news_agent, agentId="news-agent-1")
-            trace_agents.append(news_agent)
+            pre_advisor_agents.append(news_agent)
 
         if self.config.llm.enable_evaluator_agent:
             evaluator_agent = EvaluatorAgent(
@@ -312,8 +468,7 @@ class ExperimentRunner:
                 llm_config=llm_config,
                 max_tool_calls=self.config.llm.llm_max_tool_calls,
             )
-            sim.register_agent(evaluator_agent, agentId="evaluator-agent-1")
-            trace_agents.append(evaluator_agent)
+            post_advisor_agents.append(evaluator_agent)
 
     def _extract_agent_traces(self, agents: List[Any], current_step: int) -> List[Dict[str, Any]]:
         traces: List[Dict[str, Any]] = []
@@ -388,6 +543,20 @@ class ExperimentRunner:
         if isinstance(level, dict):
             return float(level.get("quantity", 0.0) or 0.0)
         return 0.0
+
+    @staticmethod
+    def _filter_agent_values(
+        agent_values: Dict[str, Any],
+        portfolio_agent_ids: List[str],
+    ) -> Dict[str, Any]:
+        if not portfolio_agent_ids:
+            return dict(agent_values or {})
+        allowed = set(portfolio_agent_ids)
+        return {
+            agent_id: value
+            for agent_id, value in (agent_values or {}).items()
+            if agent_id in allowed
+        }
 
     def _write_result(self, result: Dict[str, Any]) -> Path:
         output_path = self.config.resolved_output_path()
