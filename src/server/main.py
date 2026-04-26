@@ -111,8 +111,39 @@ def _state_payload() -> Dict[str, Any]:
         "news": state.news,
         "agent_traces": state.agent_traces,
         "advisor_cards": state.advisor_cards,
+        "advisor_history": state.advisor_history,
         "llm_status": state.llm_status,
     }
+
+
+def _append_advisor_history(
+    advisor_history: List[Dict[str, Any]],
+    current_cards: List[Dict[str, Any]],
+    *,
+    limit: int = 120,
+) -> List[Dict[str, Any]]:
+    history = list(advisor_history)
+    seen = {
+        (
+            card.get("symbol"),
+            card.get("updated_step"),
+            card.get("action"),
+            card.get("current_price"),
+        )
+        for card in history
+    }
+    for card in current_cards:
+        key = (
+            card.get("symbol"),
+            card.get("updated_step"),
+            card.get("action"),
+            card.get("current_price"),
+        )
+        if key in seen:
+            continue
+        history.append(dict(card))
+        seen.add(key)
+    return history[-limit:]
 
 
 # ---------- Pydantic Models ----------
@@ -154,6 +185,7 @@ class SimState:
         self.news: List[Dict[str, Any]] = []
         self.agent_traces: List[Dict[str, Any]] = []
         self.advisor_cards: List[Dict[str, Any]] = []
+        self.advisor_history: List[Dict[str, Any]] = []
         self.llm_status: Dict[str, Any] = _default_llm_status()
         self._lock = threading.Lock()
 
@@ -169,6 +201,7 @@ class SimState:
             self.news = []
             self.agent_traces = []
             self.advisor_cards = []
+            self.advisor_history = []
             self.llm_status = _default_llm_status()
 
 
@@ -227,6 +260,7 @@ def run_simulation(
 
     llm_status = dict(initial_llm_status)
     trace_history: List[Dict[str, Any]] = []
+    advisor_history: List[Dict[str, Any]] = []
 
     try:
         hub = EventHub()
@@ -403,6 +437,7 @@ def run_simulation(
             advisor_traces = extract_agent_traces(advisor_agents, current_step=i + 1)
             current_traces = list(base_traces) + list(advisor_traces)
             advisor_cards = extract_advisor_cards(advisor_agents)
+            advisor_history = _append_advisor_history(advisor_history, advisor_cards)
             trace_history = _append_trace_history(trace_history, current_traces)
             llm_status = apply_trace_runtime_status(llm_status, trace_history)
 
@@ -415,6 +450,7 @@ def run_simulation(
                 news=news_items,
                 agent_traces=list(trace_history),
                 advisor_cards=advisor_cards,
+                advisor_history=list(advisor_history),
                 llm_status=llm_status,
             )
 
@@ -427,6 +463,7 @@ def run_simulation(
                 state.news = news_items
                 state.agent_traces = list(trace_history)
                 state.advisor_cards = list(advisor_cards)
+                state.advisor_history = list(advisor_history)
                 state.llm_status = dict(llm_status)
 
             asyncio.run(manager.broadcast(tick))

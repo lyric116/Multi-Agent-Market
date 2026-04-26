@@ -35,6 +35,7 @@ class Step6ServerApiTests(unittest.TestCase):
             server_main.state.step = 7
             server_main.state.agent_traces = [{"agent_id": "strategy-agent-1"}]
             server_main.state.advisor_cards = [{"symbol": "AAPL", "action": "观望"}]
+            server_main.state.advisor_history = [{"symbol": "AAPL", "updated_step": 7}]
             server_main.state.llm_status = {"requested": True, "enabled": False}
 
         payload = asyncio.run(server_main.get_status())
@@ -43,6 +44,7 @@ class Step6ServerApiTests(unittest.TestCase):
         self.assertEqual(payload["step"], 7)
         self.assertEqual(payload["agent_traces"][0]["agent_id"], "strategy-agent-1")
         self.assertEqual(payload["advisor_cards"][0]["symbol"], "AAPL")
+        self.assertEqual(payload["advisor_history"][0]["updated_step"], 7)
         self.assertTrue(payload["llm_status"]["requested"])
 
     def test_start_simulation_passes_llm_config_to_worker(self) -> None:

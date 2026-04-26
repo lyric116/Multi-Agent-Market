@@ -78,6 +78,7 @@ export interface TickData {
   }>
   agent_traces: AgentTrace[]
   advisor_cards: AdvisorCard[]
+  advisor_history: AdvisorCard[]
   llm_status: LLMStatus
 }
 
@@ -134,6 +135,7 @@ function App() {
   const [news, setNews] = useState<TickData['news']>([])
   const [agentTraces, setAgentTraces] = useState<AgentTrace[]>([])
   const [advisorCards, setAdvisorCards] = useState<AdvisorCard[]>([])
+  const [advisorHistory, setAdvisorHistory] = useState<AdvisorCard[]>([])
   const [llmStatus, setLlmStatus] = useState<LLMStatus>(DEFAULT_LLM_STATUS)
   const wsRef = useRef<WebSocket | null>(null)
 
@@ -152,6 +154,7 @@ function App() {
     setNews(data.news)
     setAgentTraces(data.agent_traces ?? [])
     setAdvisorCards(data.advisor_cards ?? [])
+    setAdvisorHistory(data.advisor_history ?? [])
     setLlmStatus(data.llm_status ?? DEFAULT_LLM_STATUS)
     setSimActive(data.type === 'tick')
   }, [])
@@ -167,6 +170,7 @@ function App() {
     setNews(data.news)
     setAgentTraces(data.agent_traces ?? [])
     setAdvisorCards(data.advisor_cards ?? [])
+    setAdvisorHistory(data.advisor_history ?? [])
     setLlmStatus(data.llm_status ?? DEFAULT_LLM_STATUS)
     setTick({
       type: data.type,
@@ -178,6 +182,7 @@ function App() {
       news: data.news,
       agent_traces: data.agent_traces ?? [],
       advisor_cards: data.advisor_cards ?? [],
+      advisor_history: data.advisor_history ?? [],
       llm_status: data.llm_status ?? DEFAULT_LLM_STATUS,
     })
   }, [])
@@ -224,6 +229,7 @@ function App() {
     setNews([])
     setAgentTraces([])
     setAdvisorCards([])
+    setAdvisorHistory([])
     const response = await fetch(`${API_BASE}/api/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -414,6 +420,7 @@ function App() {
             llmStatus={llmStatus}
             agentValues={agentValues}
             advisorCards={advisorCards}
+            advisorHistory={advisorHistory}
           />
         </div>
       </main>

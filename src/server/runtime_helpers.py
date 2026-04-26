@@ -132,6 +132,7 @@ def build_tick_payload(
     news: List[Dict[str, Any]],
     agent_traces: List[Dict[str, Any]],
     advisor_cards: List[Dict[str, Any]],
+    advisor_history: List[Dict[str, Any]],
     llm_status: Dict[str, Any],
 ) -> Dict[str, Any]:
     return {
@@ -144,5 +145,6 @@ def build_tick_payload(
         "news": news,
         "agent_traces": agent_traces,
         "advisor_cards": advisor_cards,
+        "advisor_history": advisor_history,
         "llm_status": llm_status,
     }

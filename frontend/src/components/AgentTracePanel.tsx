@@ -7,6 +7,7 @@ interface Props {
   llmStatus: LLMStatus
   agentValues: Record<string, number>
   advisorCards: AdvisorCard[]
+  advisorHistory: AdvisorCard[]
 }
 
 interface AgentSummary {
@@ -37,7 +38,18 @@ function advisorTone(action: string) {
   return 'neutral'
 }
 
-export default function AgentTracePanel({ traces, llmStatus, agentValues, advisorCards }: Props) {
+function advisorKey(card: AdvisorCard) {
+  return `${card.symbol}:${card.updated_step}:${card.action}:${card.current_price ?? 'na'}`
+}
+
+function formatAdvicePerformance(card: AdvisorCard, latestPrice: number | null | undefined) {
+  if (card.current_price == null || latestPrice == null || card.current_price === 0) return 'n/a'
+  const changePct = ((latestPrice - card.current_price) / card.current_price) * 100
+  const sign = changePct > 0 ? '+' : ''
+  return `${sign}${changePct.toFixed(2)}%`
+}
+
+export default function AgentTracePanel({ traces, llmStatus, agentValues, advisorCards, advisorHistory }: Props) {
   const agentSummaries = useMemo(() => {
     const grouped = new Map<string, AgentSummary>()
     for (const trace of traces) {
@@ -70,8 +82,24 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
     [traces],
   )
 
+  const advisorHistoryItems = useMemo(
+    () =>
+      [...advisorHistory].sort((left, right) => {
+        if (right.updated_step !== left.updated_step) return right.updated_step - left.updated_step
+        return left.symbol.localeCompare(right.symbol)
+      }),
+    [advisorHistory],
+  )
+
+  const latestAdvisorPriceBySymbol = useMemo(() => {
+    const next = new Map<string, number | null>()
+    for (const card of advisorCards) next.set(card.symbol, card.current_price ?? null)
+    return next
+  }, [advisorCards])
+
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null)
   const [selectedTraceKey, setSelectedTraceKey] = useState<string | null>(null)
+  const [selectedAdvisorKey, setSelectedAdvisorKey] = useState<string | null>(null)
 
   useEffect(() => {
     if (agentSummaries.length === 0) {
@@ -104,6 +132,20 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
     selectedAgentTraces[0] ??
     null
   const selectedSummary = agentSummaries.find((summary) => summary.agentId === selectedAgentId) ?? null
+  const selectedAdvisor =
+    advisorHistoryItems.find((card) => advisorKey(card) === selectedAdvisorKey) ??
+    advisorHistoryItems[0] ??
+    null
+
+  useEffect(() => {
+    if (advisorHistoryItems.length === 0) {
+      setSelectedAdvisorKey(null)
+      return
+    }
+    if (!selectedAdvisorKey || !advisorHistoryItems.some((card) => advisorKey(card) === selectedAdvisorKey)) {
+      setSelectedAdvisorKey(advisorKey(advisorHistoryItems[0]))
+    }
+  }, [advisorHistoryItems, selectedAdvisorKey])
 
   return (
     <div className="trace-shell">
@@ -272,39 +314,95 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
       </div>
 
       <div className="advisor-placeholder">
-        <span className="trace-subtitle">Advisor Cards</span>
-        {advisorCards.length === 0 && <span>当前没有模拟投研建议。</span>}
-        {advisorCards.length > 0 && (
-          <div className="advisor-card-list">
-            {advisorCards.map((card) => (
-              <article
-                key={`${card.symbol}:${card.updated_step}`}
-                className={`advisor-card advisor-card-${advisorTone(card.action)}`}
-              >
-                <div className="advisor-card-header">
-                  <div>
-                    <strong>{card.symbol}</strong>
-                    <span>{card.time_horizon}</span>
+        <div className="advisor-shell-header">
+          <span className="trace-subtitle">Advisor Cards</span>
+          <span>Current {advisorCards.length} / History {advisorHistoryItems.length}</span>
+        </div>
+        {advisorHistoryItems.length === 0 && <span>当前没有模拟投研建议。</span>}
+        {advisorHistoryItems.length > 0 && (
+          <div className="advisor-shell">
+            <div className="advisor-history">
+              <div className="trace-subtitle">Advice History</div>
+              <div className="advisor-history-list">
+                {advisorHistoryItems.map((card) => (
+                  <button
+                    key={advisorKey(card)}
+                    className={`advisor-history-item ${advisorTone(card.action)} ${advisorKey(card) === selectedAdvisorKey ? 'active' : ''}`}
+                    onClick={() => setSelectedAdvisorKey(advisorKey(card))}
+                    type="button"
+                  >
+                    <span className="advisor-history-top">
+                      <strong>{card.symbol}</strong>
+                      <span>{card.action}</span>
+                    </span>
+                    <span className="advisor-history-bottom">
+                      Step {card.updated_step} · {card.confidence}% · 后验 {formatAdvicePerformance(card, latestAdvisorPriceBySymbol.get(card.symbol))}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="advisor-detail">
+              {!selectedAdvisor && <div className="trace-empty compact">选择一条建议查看详情。</div>}
+              {selectedAdvisor && (
+                <>
+                  <div className={`advisor-card advisor-card-${advisorTone(selectedAdvisor.action)}`}>
+                    <div className="advisor-card-header">
+                      <div>
+                        <strong>{selectedAdvisor.symbol}</strong>
+                        <span>{selectedAdvisor.time_horizon} · Step {selectedAdvisor.updated_step}</span>
+                      </div>
+                      <div className="advisor-card-header-right">
+                        <span className="advisor-badge">{selectedAdvisor.action}</span>
+                        <span>{selectedAdvisor.confidence}%</span>
+                      </div>
+                    </div>
+                    <div className="advisor-card-grid">
+                      <span>建议现价 {selectedAdvisor.current_price ?? 'n/a'}</span>
+                      <span>建议仓位 {(selectedAdvisor.recommended_position_pct * 100).toFixed(0)}%</span>
+                      <span>止损 {selectedAdvisor.stop_loss ?? 'n/a'}</span>
+                      <span>止盈 {selectedAdvisor.take_profit ?? 'n/a'}</span>
+                    </div>
+                    <div className="advisor-performance-strip">
+                      <span>当前对比 {formatAdvicePerformance(selectedAdvisor, latestAdvisorPriceBySymbol.get(selectedAdvisor.symbol))}</span>
+                      <span>状态 {selectedAdvisor.status}</span>
+                    </div>
+                    <p><strong>理由：</strong>{selectedAdvisor.reason}</p>
+                    <p><strong>风险：</strong>{selectedAdvisor.risk}</p>
+                    <p><strong>反方观点：</strong>{selectedAdvisor.counter_view}</p>
+                    <p><strong>触发条件：</strong>{selectedAdvisor.trigger}</p>
+                    <p className="advisor-data-summary">{selectedAdvisor.data_summary}</p>
                   </div>
-                  <div className="advisor-card-header-right">
-                    <span className="advisor-badge">{card.action}</span>
-                    <span>{card.confidence}%</span>
-                  </div>
-                </div>
-                <div className="advisor-card-grid">
-                  <span>现价 {card.current_price ?? 'n/a'}</span>
-                  <span>仓位 {(card.recommended_position_pct * 100).toFixed(0)}%</span>
-                  <span>止损 {card.stop_loss ?? 'n/a'}</span>
-                  <span>止盈 {card.take_profit ?? 'n/a'}</span>
-                </div>
-                <p><strong>理由：</strong>{card.reason}</p>
-                <p><strong>风险：</strong>{card.risk}</p>
-                <p><strong>反方观点：</strong>{card.counter_view}</p>
-                <p><strong>触发条件：</strong>{card.trigger}</p>
-                <p className="advisor-data-summary">{card.data_summary}</p>
-                <p className="advisor-disclaimer">{card.disclaimer}</p>
-              </article>
-            ))}
+
+                  {selectedAdvisor.indicators && (
+                    <div className="advisor-indicator-grid">
+                      <div className="trace-section">
+                        <h3>Market Indicators</h3>
+                        <pre>{formatData((selectedAdvisor.indicators as Record<string, unknown>).market)}</pre>
+                      </div>
+                      <div className="trace-section">
+                        <h3>Technical Indicators</h3>
+                        <pre>{formatData((selectedAdvisor.indicators as Record<string, unknown>).technical)}</pre>
+                      </div>
+                      <div className="trace-section">
+                        <h3>Behavior Indicators</h3>
+                        <pre>{formatData((selectedAdvisor.indicators as Record<string, unknown>).agent_behavior)}</pre>
+                      </div>
+                      <div className="trace-section">
+                        <h3>Risk / News</h3>
+                        <pre>{formatData({
+                          risk: (selectedAdvisor.indicators as Record<string, unknown>).risk,
+                          news: (selectedAdvisor.indicators as Record<string, unknown>).news,
+                        })}</pre>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="advisor-disclaimer-bar">{selectedAdvisor.disclaimer}</div>
+                </>
+              )}
+            </div>
           </div>
         )}
       </div>

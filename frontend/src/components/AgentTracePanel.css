@@ -237,11 +237,74 @@
   font-size: 11px;
 }
 
-.advisor-card-list {
+.advisor-shell-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+.advisor-shell {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: 260px minmax(0, 1fr);
   gap: 12px;
   width: 100%;
+}
+
+.advisor-history,
+.advisor-detail {
+  border: 1px solid #1a1a3a;
+  border-radius: 8px;
+  background: #0d0d18;
+  padding: 12px;
+}
+
+.advisor-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 420px;
+  overflow: auto;
+}
+
+.advisor-history-item {
+  width: 100%;
+  border: 1px solid #1a1a3a;
+  border-radius: 8px;
+  background: #11121e;
+  color: var(--color-text);
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.advisor-history-item.active,
+.advisor-history-item:hover {
+  border-color: var(--border-neon);
+}
+
+.advisor-history-item.bullish {
+  box-shadow: inset 0 0 0 1px rgba(51, 191, 108, 0.12);
+}
+
+.advisor-history-item.defensive {
+  box-shadow: inset 0 0 0 1px rgba(255, 107, 129, 0.12);
+}
+
+.advisor-history-top,
+.advisor-history-bottom {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.advisor-history-top {
+  margin-bottom: 6px;
+}
+
+.advisor-history-bottom {
+  color: var(--color-text-dim);
+  font-size: 10px;
 }
 
 .advisor-card {
@@ -307,17 +370,43 @@
   margin-bottom: 10px;
 }
 
+.advisor-performance-strip {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 6px;
+  background: rgba(19, 27, 48, 0.52);
+  color: var(--color-text-dim);
+}
+
 .advisor-card p {
   margin: 8px 0 0;
   line-height: 1.5;
+}
+
+.advisor-indicator-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 12px;
 }
 
 .advisor-data-summary {
   color: var(--color-text-dim);
 }
 
-.advisor-disclaimer {
+.advisor-disclaimer,
+.advisor-disclaimer-bar {
   color: #ffce73;
+}
+
+.advisor-disclaimer-bar {
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 206, 115, 0.25);
+  border-radius: 8px;
+  background: rgba(90, 60, 10, 0.18);
 }
 
 .trace-empty {
@@ -349,7 +438,11 @@
     grid-template-columns: 1fr 1fr;
   }
 
-  .advisor-placeholder {
-    align-items: stretch;
+  .advisor-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .advisor-indicator-grid {
+    grid-template-columns: 1fr;
   }
 }

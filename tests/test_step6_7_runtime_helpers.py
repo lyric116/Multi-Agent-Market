@@ -99,12 +99,14 @@ class RuntimeHelpersTests(unittest.TestCase):
             news=[],
             agent_traces=[{"agent_id": "strategy-1"}],
             advisor_cards=[{"symbol": "AAPL", "action": "观望"}],
+            advisor_history=[{"symbol": "AAPL", "action": "观望", "updated_step": 3}],
             llm_status=llm_status,
         )
 
         self.assertTrue(payload["llm_status"]["enabled"])
         self.assertEqual(payload["agent_traces"][0]["agent_id"], "strategy-1")
         self.assertEqual(payload["advisor_cards"][0]["symbol"], "AAPL")
+        self.assertEqual(payload["advisor_history"][0]["updated_step"], 3)
         self.assertEqual(payload["step"], 3)
 
     def test_extract_advisor_cards_flattens_latest_cards(self) -> None:
