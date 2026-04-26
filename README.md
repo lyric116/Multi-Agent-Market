@@ -5,7 +5,7 @@
 ## 功能概览
 
 - **订单撮合引擎**：限价单/市价单、完整订单簿（买卖盘）、撮合成交、持仓结算
-- **ReAct 智能体**：每步执行完整 `observe → think → act` 循环，通过 MiniMax + LangChain tool calling 推理下单
+- **ReAct 智能体**：每步执行完整 `observe → think → act` 循环，通过可插拔 LLM Provider + LangChain tool calling 推理下单
 - **规则型智能体**：做市商（MarketMaker）、动量交易（Momentum）作为流动性基线
 - **风控拦截**：RiskAgent 在订单进入撮合前强制检查，不合规直接拒绝
 - **事件总线**：基于 blinker 的 EventHub，所有模块通过事件解耦通信
@@ -19,7 +19,8 @@ multiagent-market/
 ├── src/
 │   ├── agents/
 │   │   ├── BaseAgent.py          # Agent 基类
-│   │   ├── ReActAgent.py         # ReAct 基类（MiniMax + LangChain）
+│   │   ├── ReActAgent.py         # ReAct 基类（可插拔 LLM + LangChain）
+│   │   ├── llm_factory.py        # LLM provider 工厂与配置
 │   │   ├── ReActAgents.py        # NewsAgent / StrategyAgent / RiskAgent / EvaluatorAgent
 │   │   ├── SimpleAgents.py       # MarketMakerAgent / MomentumAgent / RandomAgent
 │   │   └── tool/
@@ -63,7 +64,14 @@ uv sync
 
 ```bash
 cp .env.example .env
-# 填写 MINIMAX_API_KEY（可选，不填则只运行规则型 Agent）
+# 默认使用 MiniMax：
+# MINIMAX_API_KEY=...
+#
+# 或者使用其他 provider：
+# LLM_PROVIDER=openai
+# LLM_MODEL_NAME=gpt-4.1-mini
+# LLM_API_KEY=...
+# LLM_BASE_URL=...   # OpenAI-compatible 服务可选
 ```
 
 ### 3. 启动后端
@@ -101,7 +109,7 @@ uv run python main.py
 
 ## 技术栈
 
-- **后端**：Python 3.11+、FastAPI、uvicorn、blinker、LangChain、MiniMax
+- **后端**：Python 3.11+、FastAPI、uvicorn、blinker、LangChain、MiniMax / OpenAI-compatible LLM
 - **前端**：React 18、Vite、TypeScript、Plotly.js
 - **数据**：DuckDB、pandas
 - **包管理**：uv

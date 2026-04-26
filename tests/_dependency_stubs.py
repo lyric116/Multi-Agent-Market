@@ -67,6 +67,36 @@ def install() -> None:
         sys.modules["langchain"] = langchain
         sys.modules["langchain.tools"] = tools_module
 
+    if "langchain_core" not in sys.modules:
+        langchain_core = types.ModuleType("langchain_core")
+        messages_module = types.ModuleType("langchain_core.messages")
+        tools_module = types.ModuleType("langchain_core.tools")
+
+        class _Message:
+            def __init__(self, content=None, **kwargs):
+                self.content = content
+                self.kwargs = kwargs
+
+        class HumanMessage(_Message):
+            pass
+
+        class SystemMessage(_Message):
+            pass
+
+        class BaseTool:
+            def __init__(self, **kwargs):
+                for key, value in kwargs.items():
+                    setattr(self, key, value)
+
+        messages_module.HumanMessage = HumanMessage
+        messages_module.SystemMessage = SystemMessage
+        tools_module.BaseTool = BaseTool
+        langchain_core.messages = messages_module
+        langchain_core.tools = tools_module
+        sys.modules["langchain_core"] = langchain_core
+        sys.modules["langchain_core.messages"] = messages_module
+        sys.modules["langchain_core.tools"] = tools_module
+
     if "duckdb" not in sys.modules:
         duckdb = types.ModuleType("duckdb")
         duckdb.connect = lambda *args, **kwargs: None

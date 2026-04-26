@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -10,7 +9,8 @@ _dotenv_path = Path(__file__).parent / ".env"
 load_dotenv(_dotenv_path)
 
 from src import Exchange, Simulation
-from src.agents.SimpleAgents import MarketMakerAgent, MomentumAgent, RandomAgent
+from src.agents.llm_factory import LLMConfig
+from src.agents.SimpleAgents import MarketMakerAgent, MomentumAgent
 from src.data import DataFeed, DataLoader
 from src.data.NewsGenerator import NewsGenerator
 from src.environment.dispatchers import AuditWriter, Idem, RiskWatcher
@@ -85,8 +85,9 @@ def main() -> None:
     for symbol in symbols:
         exchange.position_records["mom-1"][symbol] = 30
 
-    # 如果配置了 MiniMax API Key，则注册 ReAct Agent
-    if os.environ.get("MINIMAX_API_KEY"):
+    # 如果配置了通用 LLM API Key，则注册 ReAct Agent
+    llm_config = LLMConfig.from_env()
+    if llm_config.is_configured():
         try:
             from src.agents.ReActAgents import (
                 EvaluatorAgent,
@@ -96,10 +97,23 @@ def main() -> None:
             )
             from src.agents.tool.create_tools import create_all_tools
 
-            tools = create_all_tools(
+            news_tools = create_all_tools(
                 exchange=exchange,
                 news_generator=news_generator,
                 memory_store=None,
+                agent_id="news-agent-1",
+            )
+            strategy_tools = create_all_tools(
+                exchange=exchange,
+                news_generator=news_generator,
+                memory_store=None,
+                agent_id="strategy-agent-1",
+            )
+            evaluator_tools = create_all_tools(
+                exchange=exchange,
+                news_generator=news_generator,
+                memory_store=None,
+                agent_id="evaluator-agent-1",
             )
 
             # NewsAgent
@@ -107,9 +121,14 @@ def main() -> None:
                 agent_id="news-agent-1",
                 exchange=exchange,
                 symbols=symbols,
-                tools=[t for t in tools if t.name in ("get_recent_news", "search_news_by_symbol")],
+                tools=[
+                    t
+                    for t in news_tools
+                    if t.name in ("get_recent_news", "search_news_by_symbol")
+                ],
                 news_generator=news_generator,
                 memory_store=None,
+                llm_config=llm_config,
             )
             sim.register_agent(news_agent, agentId="news-agent-1")
 
@@ -118,8 +137,21 @@ def main() -> None:
                 agent_id="strategy-agent-1",
                 exchange=exchange,
                 symbols=symbols,
-                tools=[t for t in tools if t.name in ("get_market_data", "get_account", "submit_order", "get_trade_history", "read_memory", "write_memory")],
+                tools=[
+                    t
+                    for t in strategy_tools
+                    if t.name
+                    in (
+                        "get_market_data",
+                        "get_account",
+                        "submit_order",
+                        "get_trade_history",
+                        "read_memory",
+                        "write_memory",
+                    )
+                ],
                 memory_store=None,
+                llm_config=llm_config,
             )
             sim.register_agent(strategy_agent, agentId="strategy-agent-1")
 
@@ -140,16 +172,28 @@ def main() -> None:
                 agent_id="evaluator-agent-1",
                 exchange=exchange,
                 symbols=symbols,
-                tools=[t for t in tools if t.name in ("get_account", "read_memory", "write_memory")],
+                tools=[
+                    t
+                    for t in evaluator_tools
+                    if t.name in ("get_account", "read_memory", "write_memory")
+                ],
                 memory_store=None,
+                llm_config=llm_config,
             )
             sim.register_agent(evaluator_agent, agentId="evaluator-agent-1")
 
-            print("[ReAct] All ReAct agents registered successfully")
+            print(
+                "[ReAct] All ReAct agents registered successfully "
+                f"(provider={llm_config.provider}, model={llm_config.model_name})"
+            )
         except Exception as e:
             print(f"[ReAct] Failed to register ReAct agents: {e}")
     else:
-        print("[ReAct] MINIMAX_API_KEY not set, skipping ReAct agents")
+        missing = llm_config.api_key_env or "LLM_API_KEY"
+        print(
+            f"[ReAct] {missing} not set for provider={llm_config.provider}, "
+            "skipping ReAct agents"
+        )
 
     for _ in range(10):
         sim.step()

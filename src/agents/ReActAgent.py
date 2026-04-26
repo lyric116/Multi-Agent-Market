@@ -2,20 +2,19 @@
 ReAct Agent 基类
 
 每个 Agent 每步执行：observe() → think() → act()
-通过 MiniMax + LangChain 实现 tool calling 推理。
+通过可插拔 LLM Provider + LangChain 实现 tool calling 推理。
 """
 
 from __future__ import annotations
 
-import os
 from abc import abstractmethod
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
-from langchain_community.chat_models.minimax import MiniMaxChat
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 
 from .BaseAgent import BaseAgent
+from .llm_factory import ChatModelFactory, LLMConfig
 
 if TYPE_CHECKING:
     from ..environment.event_hub import EventHub
@@ -39,9 +38,12 @@ class ReActAgent(BaseAgent):
         symbols: List[str],
         tools: List[BaseTool],
         memory_store: Optional[Any] = None,
-        model_name: str = "abab6.5-chat",
+        model_provider: str = "minimax",
+        model_name: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: int = 512,
+        llm: Optional[Any] = None,
+        llm_config: Optional[LLMConfig] = None,
     ):
         """
         初始化 ReAct Agent
@@ -52,27 +54,35 @@ class ReActAgent(BaseAgent):
             symbols: 交易股票列表
             tools: LangChain tool 列表
             memory_store: 记忆存储（可选）
-            model_name: MiniMax 模型名
+            model_provider: LLM 提供方，例如 minimax/openai/deepseek
+            model_name: 模型名；不传时按 provider 默认值或环境变量解析
             temperature: 采样温度
             max_tokens: 最大生成 token 数
+            llm: 可直接注入的 LangChain chat model
+            llm_config: 通用 LLM 配置
         """
         super().__init__(agent_id, exchange, symbols, memory_store)
+        self.model_provider = model_provider
         self.model_name = model_name
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.tools = tools
 
-        # 初始化 MiniMax LLM
-        api_key = os.environ.get("MINIMAX_API_KEY")
-        if not api_key:
-            raise ValueError("MINIMAX_API_KEY environment variable not set")
-
-        self.llm = MiniMaxChat(
-            model=model_name,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            api_key=api_key,
+        # 初始化 LLM
+        self.llm_config = (
+            llm_config
+            or LLMConfig(
+                provider=model_provider,
+                model_name=model_name,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
         )
+        self.llm = llm or ChatModelFactory.create(self.llm_config)
+        resolved = self.llm_config.resolved()
+        self.model_provider = resolved.provider
+        self.model_name = resolved.model_name
+
         # 绑定 tools
         self.llm_with_tools = self.llm.bind_tools(tools)
 
@@ -124,7 +134,7 @@ class ReActAgent(BaseAgent):
         Args:
             thought: LLM 输出文本
         """
-        # LangChain MiniMaxChat 返回的响应中 tool_calls 会被附加到 response
+        # 部分 LangChain chat model 会将 tool_calls 挂在响应对象上
         # 这里需要重新调用一次 llm_with_tools 并处理 tool_calls
         # 为了简化，默认不执行 tool，将推理结果记录到记忆
         pass

@@ -12,6 +12,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from .ReActAgent import ReActAgent
 from ..environment.event_hub import EV_ORDER_CMD
+from ..market.models.order import OrderSide, OrderType
 
 if TYPE_CHECKING:
     from ..data.NewsGenerator import NewsGenerator
@@ -34,8 +35,9 @@ class NewsAgent(ReActAgent):
         tools: List[Any],
         news_generator: "NewsGenerator",
         memory_store: Any = None,
+        **kwargs: Any,
     ):
-        super().__init__(agent_id, exchange, symbols, tools, memory_store)
+        super().__init__(agent_id, exchange, symbols, tools, memory_store, **kwargs)
         self.news_generator = news_generator
 
     def observe(self) -> Dict[str, Any]:
@@ -116,8 +118,9 @@ class StrategyAgent(ReActAgent):
         symbols: List[str],
         tools: List[Any],
         memory_store: Any = None,
+        **kwargs: Any,
     ):
-        super().__init__(agent_id, exchange, symbols, tools, memory_store)
+        super().__init__(agent_id, exchange, symbols, tools, memory_store, **kwargs)
 
     def observe(self) -> Dict[str, Any]:
         """收集所有股票的行情数据和账户信息"""
@@ -187,31 +190,162 @@ class StrategyAgent(ReActAgent):
 
     def act(self, thought: str) -> None:
         """解析 LLM 输出，调用 submit_order"""
-        if not thought or thought.startswith("LLM error") or "保持观望" in thought:
+        if not thought:
+            self.log(
+                "策略决策为空，跳过下单",
+                meta={"event": "decision_error", "reason": "empty_thought"},
+            )
             return
 
-        # 尝试从 thought 中解析 JSON tool call
-        # MiniMax 通常在 tool_calls 字段中返回，而不是在 content 中
-        # 这里处理纯文本格式的决策（备用方案）
-        pattern = r'submit_order.*?\{[^{}]*"symbol"\s*:\s*"([^"]+)".*?"side"\s*:\s*"([^"]+)".*?"quantity"\s*:\s*(\d+).*?"price"\s*:\s*([\d.]+)\}'
-        matches = re.findall(pattern, thought, re.DOTALL)
-        for match in matches:
-            symbol, side, quantity, price = match
+        if thought.startswith("LLM error"):
+            self.log(
+                f"策略决策失败: {thought}",
+                meta={"event": "decision_error", "reason": "llm_error"},
+            )
+            return
+
+        if "保持观望" in thought:
+            self.log(
+                "策略决策: 保持观望",
+                meta={"event": "decision", "action": "hold", "raw_thought": thought},
+            )
+            return
+
+        decision = self._extract_submit_order_payload(thought)
+        if decision is None:
+            self.log(
+                "策略决策解析失败: 未找到有效的 submit_order 指令",
+                meta={
+                    "event": "decision_error",
+                    "reason": "missing_submit_order",
+                    "raw_thought": thought,
+                },
+            )
+            return
+
+        normalized, error = self._normalize_order_decision(decision)
+        if error is not None:
+            self.log(
+                f"策略决策解析失败: {error}",
+                meta={
+                    "event": "decision_error",
+                    "reason": error,
+                    "parsed_action": decision,
+                    "raw_thought": thought,
+                },
+            )
+            return
+
+        assert normalized is not None
+
+        try:
+            order, trades = self.exchange.submit_order(
+                agent_id=self.agent_id,
+                symbol=normalized["symbol"],
+                order_type=normalized["order_type"],
+                side=normalized["side"],
+                quantity=normalized["quantity"],
+                price=normalized["price"],
+            )
+            self.log(
+                (
+                    f"下单: {normalized['side'].value.upper()} "
+                    f"{normalized['quantity']} {normalized['symbol']} "
+                    f"@ {normalized['price'] if normalized['price'] is not None else 'MARKET'}"
+                ),
+                meta={
+                    "event": "order",
+                    "action": "submit_order",
+                    "order_id": order.order_id,
+                    "symbol": normalized["symbol"],
+                    "side": normalized["side"].value,
+                    "order_type": normalized["order_type"].value,
+                    "quantity": normalized["quantity"],
+                    "price": normalized["price"],
+                    "num_trades": len(trades),
+                },
+            )
+        except Exception as e:
+            self.log(
+                f"下单失败: {e}",
+                meta={
+                    "event": "order_error",
+                    "action": "submit_order",
+                    "symbol": normalized["symbol"],
+                    "side": normalized["side"].value,
+                    "order_type": normalized["order_type"].value,
+                    "quantity": normalized["quantity"],
+                    "price": normalized["price"],
+                },
+            )
+
+    def _extract_submit_order_payload(self, thought: str) -> Dict[str, Any] | None:
+        """从文本中提取 submit_order 的参数。"""
+        if "submit_order" not in thought:
+            return None
+
+        patterns = {
+            "symbol": r'"symbol"\s*:\s*"([^"]+)"',
+            "side": r'"side"\s*:\s*"([^"]+)"',
+            "quantity": r'"quantity"\s*:\s*(-?\d+)',
+            "order_type": r'"order_type"\s*:\s*"([^"]+)"',
+            "price": r'"price"\s*:\s*(-?\d+(?:\.\d+)?)',
+        }
+        payload: Dict[str, Any] = {}
+        for key, pattern in patterns.items():
+            match = re.search(pattern, thought, re.DOTALL)
+            if match:
+                payload[key] = match.group(1)
+
+        if not payload:
+            return None
+        return payload
+
+    def _normalize_order_decision(
+        self, decision: Dict[str, Any]
+    ) -> tuple[Dict[str, Any] | None, str | None]:
+        """校验并转换为正式的订单参数。"""
+        symbol = str(decision.get("symbol", "")).strip().upper()
+        if not symbol:
+            return None, "missing_symbol"
+
+        side_raw = str(decision.get("side", "")).strip().lower()
+        try:
+            side = OrderSide(side_raw)
+        except ValueError:
+            return None, f"invalid_side:{side_raw or 'empty'}"
+
+        order_type_raw = str(decision.get("order_type", "")).strip().lower()
+        try:
+            order_type = OrderType(order_type_raw)
+        except ValueError:
+            return None, f"invalid_order_type:{order_type_raw or 'empty'}"
+
+        quantity_raw = decision.get("quantity")
+        try:
+            quantity = int(quantity_raw)
+        except (TypeError, ValueError):
+            return None, f"invalid_quantity:{quantity_raw}"
+        if quantity <= 0:
+            return None, f"invalid_quantity:{quantity}"
+
+        price = None
+        if order_type == OrderType.LIMIT:
+            price_raw = decision.get("price")
             try:
-                self.exchange.submit_order(
-                    agent_id=self.agent_id,
-                    symbol=symbol,
-                    order_type=2,  # LIMIT
-                    side=1 if side == "buy" else 0,  # BUY=1, SELL=0
-                    quantity=int(quantity),
-                    price=float(price),
-                )
-                self.log(
-                    f"下单: {side.upper()} {quantity} {symbol} @ {price}",
-                    meta={"event": "order", "symbol": symbol, "side": side},
-                )
-            except Exception as e:
-                self.log(f"下单失败: {e}", meta={"event": "order_error"})
+                price = float(price_raw)
+            except (TypeError, ValueError):
+                return None, f"invalid_price:{price_raw}"
+            if price <= 0:
+                return None, f"invalid_price:{price}"
+
+        return {
+            "symbol": symbol,
+            "side": side,
+            "order_type": order_type,
+            "quantity": quantity,
+            "price": price,
+        }, None
 
 
 class RiskAgent:
@@ -389,8 +523,9 @@ class EvaluatorAgent(ReActAgent):
         symbols: List[str],
         tools: List[Any],
         memory_store: Any = None,
+        **kwargs: Any,
     ):
-        super().__init__(agent_id, exchange, symbols, tools, memory_store)
+        super().__init__(agent_id, exchange, symbols, tools, memory_store, **kwargs)
 
     def observe(self) -> Dict[str, Any]:
         """收集所有 Agent 的账户快照"""
