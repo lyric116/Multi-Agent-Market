@@ -302,7 +302,12 @@ class SnapshotStore:
 
         return {"duckdb": database_path, "table": table}
 
-    def read(self, name: str = "market_snapshots") -> Optional[pd.DataFrame]:
+    def read(
+        self,
+        name: str = "market_snapshots",
+        date_start: Optional[str] = None,
+        date_end: Optional[str] = None,
+    ) -> Optional[pd.DataFrame]:
         database_path = self._database_path(name)
         lock_path = self._lock(name)
         if not os.path.exists(database_path):
@@ -324,8 +329,20 @@ class SnapshotStore:
                     ).fetchone()
                     if not table_count_result or int(table_count_result[0]) == 0:
                         return None
+                    conditions = []
+                    params: List[str] = []
+                    if date_start is not None:
+                        conditions.append("date >= ?")
+                        params.append(date_start)
+                    if date_end is not None:
+                        conditions.append("date <= ?")
+                        params.append(date_end)
+                    where_clause = (
+                        f" WHERE {' AND '.join(conditions)}" if conditions else ""
+                    )
                     output_frame = connection.execute(
-                        f'SELECT * FROM "{table}" ORDER BY date'
+                        f'SELECT * FROM "{table}"{where_clause} ORDER BY date',
+                        params,
                     ).fetchdf()
                 finally:
                     connection.close()
@@ -491,8 +508,13 @@ class DataLoader:
     def save(self, df: pd.DataFrame, name: str = "market_snapshots") -> Dict[str, str]:
         return self.store.save(df, name)
 
-    def read(self, name: str = "market_snapshots") -> Optional[pd.DataFrame]:
-        return self.store.read(name)
+    def read(
+        self,
+        name: str = "market_snapshots",
+        date_start: Optional[str] = None,
+        date_end: Optional[str] = None,
+    ) -> Optional[pd.DataFrame]:
+        return self.store.read(name, date_start=date_start, date_end=date_end)
 
     def rows(
         self,
@@ -500,11 +522,22 @@ class DataLoader:
         name: str = "market_snapshots",
         prefer: bool = True,
         persist: bool = True,
+        date_start: Optional[str] = None,
+        date_end: Optional[str] = None,
     ) -> List[Dict]:
         upper_symbols = [symbol.upper() for symbol in symbols]
-        snapshot_frame: Optional[pd.DataFrame] = self.read(name) if prefer else None
+        snapshot_frame: Optional[pd.DataFrame] = (
+            self.read(name, date_start=date_start, date_end=date_end)
+            if prefer
+            else None
+        )
         if snapshot_frame is None:
             snapshot_frame = self.build(upper_symbols)
+            if snapshot_frame is not None and not snapshot_frame.empty:
+                if date_start is not None:
+                    snapshot_frame = snapshot_frame[snapshot_frame["date"] >= date_start]
+                if date_end is not None:
+                    snapshot_frame = snapshot_frame[snapshot_frame["date"] <= date_end]
             if persist and not snapshot_frame.empty:
                 self.save(snapshot_frame, name)
         return self.store.rows(snapshot_frame, upper_symbols)
@@ -521,6 +554,8 @@ class DataFeed:
         snapshot_name: str = "market_snapshots",
         prefer_snapshot: bool = True,
         save_snapshot: bool = True,
+        date_start: Optional[str] = None,
+        date_end: Optional[str] = None,
     ):
         self.exchange = exchange
         self.symbols = [symbol.upper() for symbol in symbols]
@@ -530,6 +565,8 @@ class DataFeed:
             name=snapshot_name,
             prefer=prefer_snapshot,
             persist=save_snapshot,
+            date_start=date_start,
+            date_end=date_end,
         )
         self.index = 0
         self.length = len(self.rows_data)

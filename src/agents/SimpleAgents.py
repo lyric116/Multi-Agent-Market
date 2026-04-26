@@ -20,6 +20,23 @@ from .BaseAgent import BaseAgent
 logger = setup_logger(__name__)
 
 
+def _log_agent_exception(agent: BaseAgent, symbol: str, exc: Exception) -> None:
+    """
+    风控拒单属于预期分支，不打印完整 traceback，避免实验时刷屏。
+    其他异常仍保留堆栈，方便排查真实 bug。
+    """
+    if isinstance(exc, ValueError):
+        logger.warning(f"Order skipped for {symbol}: {exc}")
+        agent.log(
+            f"Order skipped for {symbol}: {exc}",
+            meta={"event": "order_skip", "symbol": symbol, "reason": str(exc)},
+        )
+        return
+
+    logger.error(f"Error in {symbol}: {exc}", exc_info=True)
+    agent.log(f"Error in {symbol}: {exc}", meta={"event": "error", "symbol": symbol})
+
+
 class RandomAgent(BaseAgent):
     """
     随机交易Agent / Random trading agent
@@ -118,8 +135,7 @@ class RandomAgent(BaseAgent):
                             },
                         )
         except Exception as e:
-            logger.error(f"Error in {symbol}: {e}", exc_info=True)
-            self.log(f"Error: {e}", meta={"event": "error", "symbol": symbol})
+            _log_agent_exception(self, symbol, e)
 
 
 class MarketMakerAgent(BaseAgent):
@@ -241,10 +257,7 @@ class MarketMakerAgent(BaseAgent):
                         },
                     )
             except Exception as e:
-                logger.error(f"Error in {symbol}: {e}", exc_info=True)
-                self.log(
-                    f"Error in {symbol}: {e}", meta={"event": "error", "symbol": symbol}
-                )
+                _log_agent_exception(self, symbol, e)
 
 
 class MomentumAgent(BaseAgent):
@@ -379,10 +392,7 @@ class MomentumAgent(BaseAgent):
                             },
                         )
             except Exception as e:
-                logger.error(f"Error in {symbol}: {e}", exc_info=True)
-                self.log(
-                    f"Error in {symbol}: {e}", meta={"event": "error", "symbol": symbol}
-                )
+                _log_agent_exception(self, symbol, e)
 
     def reset(self) -> None:
         """重置Agent / Reset agent"""

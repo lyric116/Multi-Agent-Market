@@ -1,0 +1,357 @@
+from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+try:
+    import numpy as np
+except Exception:  # pragma: no cover - optional at runtime
+    np = None
+
+from src import Exchange, Simulation
+from src.agents.ReActAgents import AdvisorAgent, EvaluatorAgent, NewsAgent, RiskAgent, StrategyAgent
+from src.agents.SimpleAgents import MarketMakerAgent, MomentumAgent, RandomAgent
+from src.agents.llm_factory import LLMConfig
+from src.agents.tool.create_tools import create_all_tools
+from src.data import DataFeed, DataLoader
+from src.data.NewsGenerator import NewsGenerator
+from src.environment.event_hub import EV_NEWS, EV_ORDER_REJECT, EV_TRADE, EventHub
+
+from .config import AgentSpec, ExperimentConfig
+
+
+class ExperimentRunner:
+    def __init__(self, config: ExperimentConfig):
+        self.config = config
+
+    def run(self) -> Dict[str, Any]:
+        self._set_random_seed()
+
+        hub = EventHub()
+        exchange = Exchange(initial_cash=self.config.initial_cash, hub=hub)
+        news_generator = (
+            NewsGenerator(hub=hub, symbols=self.config.symbols)
+            if self.config.enable_news or self.config.llm.enable_news_agent
+            else None
+        )
+        sim = Simulation(
+            exchange=exchange,
+            symbols=self.config.symbols,
+            initial_cash=self.config.initial_cash,
+            hub=hub,
+            async_mode=False,
+            news_generator=news_generator if self.config.enable_news else None,
+        )
+
+        data_feed = self._build_data_feed(exchange)
+        self._filter_data_feed(data_feed)
+        sim.data_feed = data_feed
+
+        event_log = {
+            "trades": [],
+            "rejections": [],
+            "news": [],
+        }
+        hub.on(EV_TRADE, lambda msg: event_log["trades"].append(msg.get("payload") or {}))
+        hub.on(EV_ORDER_REJECT, lambda msg: event_log["rejections"].append(msg.get("payload") or {}))
+        hub.on(EV_NEWS, lambda msg: event_log["news"].append(msg.get("payload") or {}))
+
+        trace_agents: List[Any] = []
+        background_agents: List[Any] = []
+        advisor_agents: List[Any] = []
+        trace_history: List[Dict[str, Any]] = []
+        advisor_history: List[Dict[str, Any]] = []
+        advisor_context: Dict[str, List[Dict[str, Any]]] = {"traces": []}
+
+        self._register_rule_agents(sim, exchange, self.config.agents)
+
+        if self.config.enable_risk:
+            risk_agent = RiskAgent(
+                agent_id="risk-agent-1",
+                exchange=exchange,
+                symbols=self.config.symbols,
+                tools=[],
+                hub=hub,
+            )
+            risk_agent.MAX_POSITION_PER_SYMBOL = self.config.max_position_limit
+            background_agents.append(risk_agent)
+            trace_agents.append(risk_agent)
+
+        if self.config.enable_advisor_agent:
+            advisor_agent = AdvisorAgent(
+                agent_id="advisor-agent-1",
+                exchange=exchange,
+                symbols=self.config.symbols,
+                news_generator=news_generator,
+                trace_provider=lambda: list(advisor_context["traces"]),
+            )
+            advisor_agents.append(advisor_agent)
+
+        if self.config.llm.enable_llm_agents:
+            self._register_llm_agents(
+                sim=sim,
+                exchange=exchange,
+                news_generator=news_generator,
+                trace_agents=trace_agents,
+            )
+
+        snapshots: List[Dict[str, Any]] = []
+        max_steps = min(self.config.steps, data_feed.length)
+        for step_index in range(max_steps):
+            step_snapshot = sim.step()
+            for agent in background_agents:
+                agent.step()
+
+            base_traces = self._extract_agent_traces(trace_agents, current_step=step_index + 1)
+            advisor_context["traces"] = list(trace_history[-12:]) + list(base_traces)
+            for advisor_agent in advisor_agents:
+                advisor_agent.step()
+            advisor_traces = self._extract_agent_traces(advisor_agents, current_step=step_index + 1)
+            current_traces = list(base_traces) + list(advisor_traces)
+            trace_history = self._append_history(trace_history, current_traces, limit=120)
+
+            current_cards = self._extract_advisor_cards(advisor_agents)
+            advisor_history = self._append_history(
+                advisor_history,
+                current_cards,
+                limit=160,
+                keys=("symbol", "updated_step", "action", "current_price"),
+            )
+
+            snapshots.append(
+                {
+                    "step": step_index + 1,
+                    "date": step_snapshot.get("date"),
+                    "prices": step_snapshot.get("prices", {}),
+                    "spreads": step_snapshot.get("spreads", {}),
+                    "agent_values": step_snapshot.get("agent_values", {}),
+                    "advisor_cards": current_cards,
+                }
+            )
+
+        result = {
+            "experiment": self.config.model_dump(mode="json"),
+            "summary": {
+                "completed_steps": len(snapshots),
+                "trade_count": len(event_log["trades"]),
+                "risk_reject_count": len(event_log["rejections"]),
+                "news_event_count": len(event_log["news"]),
+                "advisor_card_count": len(advisor_history),
+                "final_agent_values": {
+                    agent_id: exchange.get_account(agent_id).get("portfolio_value", 0.0)
+                    for agent_id in exchange.cash_balances
+                },
+                "transaction_cost_bps": self.config.transaction_cost_bps,
+                "slippage_bps": self.config.slippage_bps,
+            },
+            "snapshots": snapshots,
+            "trade_events": event_log["trades"],
+            "risk_events": event_log["rejections"],
+            "news_events": event_log["news"],
+            "trace_history": trace_history,
+            "advisor_history": advisor_history,
+        }
+        output_path = self._write_result(result)
+        result["output_path"] = str(output_path)
+        return result
+
+    def _set_random_seed(self) -> None:
+        random.seed(self.config.random_seed)
+        if np is not None:
+            np.random.seed(self.config.random_seed)
+
+    def _build_data_feed(self, exchange: Exchange) -> DataFeed:
+        return DataFeed(
+            exchange,
+            self.config.symbols,
+            DataLoader(),
+            date_start=self.config.data_start,
+            date_end=self.config.data_end,
+        )
+
+    def _filter_data_feed(self, data_feed: DataFeed) -> None:
+        rows = list(data_feed.rows_data)
+        if self.config.data_start:
+            rows = [row for row in rows if str(row.get("date") or "") >= self.config.data_start]
+        if self.config.data_end:
+            rows = [row for row in rows if str(row.get("date") or "") <= self.config.data_end]
+        data_feed.rows_data = rows
+        data_feed.length = len(rows)
+        data_feed.index = 0
+
+    def _register_rule_agents(
+        self,
+        sim: Simulation,
+        exchange: Exchange,
+        agent_specs: List[AgentSpec],
+    ) -> None:
+        for spec in agent_specs:
+            if not spec.enabled:
+                continue
+            agent = self._build_rule_agent(spec, exchange)
+            sim.register_agent(agent, agentId=spec.agent_id)
+            initial_position = int(spec.params.get("initial_position_per_symbol", 0) or 0)
+            if initial_position > 0:
+                for symbol in self.config.symbols:
+                    exchange.position_records[spec.agent_id][symbol] = initial_position
+
+    def _build_rule_agent(self, spec: AgentSpec, exchange: Exchange) -> Any:
+        params = dict(spec.params)
+        agent_type = spec.type.lower()
+        if agent_type == "market_maker":
+            target_position = int(params.get("target_position", 50))
+            params.setdefault("initial_position_per_symbol", target_position)
+            return MarketMakerAgent(
+                agent_id=spec.agent_id,
+                exchange=exchange,
+                symbols=self.config.symbols,
+                spread_bps=float(params.get("spread_bps", 20.0)),
+                order_size=int(params.get("order_size", 5)),
+                target_position=target_position,
+            )
+        if agent_type == "momentum":
+            params.setdefault("initial_position_per_symbol", 30)
+            return MomentumAgent(
+                agent_id=spec.agent_id,
+                exchange=exchange,
+                symbols=self.config.symbols,
+                lookback_period=int(params.get("lookback_period", 5)),
+                momentum_threshold=float(params.get("momentum_threshold", 0.01)),
+                order_size=int(params.get("order_size", 10)),
+            )
+        if agent_type == "random":
+            return RandomAgent(
+                agent_id=spec.agent_id,
+                exchange=exchange,
+                symbols=self.config.symbols,
+                trade_prob=float(params.get("trade_prob", 0.1)),
+                max_quantity=int(params.get("max_quantity", 10)),
+            )
+        raise ValueError(f"Unsupported agent type: {spec.type}")
+
+    def _register_llm_agents(
+        self,
+        *,
+        sim: Simulation,
+        exchange: Exchange,
+        news_generator: NewsGenerator | None,
+        trace_agents: List[Any],
+    ) -> None:
+        llm_config = LLMConfig.from_env()
+        if not llm_config.is_configured():
+            raise ValueError("LLM experiment requested but LLM environment is not configured")
+
+        strategy_tools = create_all_tools(
+            exchange=exchange,
+            news_generator=news_generator,
+            memory_store=None,
+            agent_id="strategy-agent-1",
+        )
+        strategy_agent = StrategyAgent(
+            agent_id="strategy-agent-1",
+            exchange=exchange,
+            symbols=self.config.symbols,
+            tools=strategy_tools,
+            llm_config=llm_config,
+            max_tool_calls=self.config.llm.llm_max_tool_calls,
+            allow_live_trading=self.config.llm.llm_allow_live_trading,
+        )
+        sim.register_agent(strategy_agent, agentId="strategy-agent-1")
+        trace_agents.append(strategy_agent)
+
+        if self.config.llm.enable_news_agent and news_generator is not None:
+            news_agent = NewsAgent(
+                agent_id="news-agent-1",
+                exchange=exchange,
+                symbols=self.config.symbols,
+                tools=create_all_tools(
+                    exchange=exchange,
+                    news_generator=news_generator,
+                    memory_store=None,
+                    agent_id="news-agent-1",
+                ),
+                news_generator=news_generator,
+                llm_config=llm_config,
+                max_tool_calls=self.config.llm.llm_max_tool_calls,
+            )
+            sim.register_agent(news_agent, agentId="news-agent-1")
+            trace_agents.append(news_agent)
+
+        if self.config.llm.enable_evaluator_agent:
+            evaluator_agent = EvaluatorAgent(
+                agent_id="evaluator-agent-1",
+                exchange=exchange,
+                symbols=self.config.symbols,
+                tools=create_all_tools(
+                    exchange=exchange,
+                    news_generator=news_generator,
+                    memory_store=None,
+                    agent_id="evaluator-agent-1",
+                ),
+                llm_config=llm_config,
+                max_tool_calls=self.config.llm.llm_max_tool_calls,
+            )
+            sim.register_agent(evaluator_agent, agentId="evaluator-agent-1")
+            trace_agents.append(evaluator_agent)
+
+    def _extract_agent_traces(self, agents: List[Any], current_step: int) -> List[Dict[str, Any]]:
+        traces: List[Dict[str, Any]] = []
+        for agent in agents:
+            trace_getter = getattr(agent, "get_last_trace", None)
+            if not callable(trace_getter):
+                continue
+            trace = trace_getter() or {}
+            if not trace:
+                continue
+            traces.append(
+                {
+                    "tick": current_step,
+                    "trace_step": trace.get("step"),
+                    "agent_id": trace.get("agent_id") or getattr(agent, "agent_id", ""),
+                    "agent_type": agent.__class__.__name__,
+                    "final_action": trace.get("final_action"),
+                    "final_response": trace.get("final_response"),
+                    "errors": trace.get("errors", []),
+                    "parsed_action": trace.get("parsed_action"),
+                    "observation": trace.get("observation", {}),
+                }
+            )
+        return traces
+
+    def _extract_advisor_cards(self, agents: List[Any]) -> List[Dict[str, Any]]:
+        cards: List[Dict[str, Any]] = []
+        for agent in agents:
+            getter = getattr(agent, "get_latest_cards", None)
+            if not callable(getter):
+                continue
+            cards.extend(dict(card) for card in getter() or [])
+        return cards
+
+    def _append_history(
+        self,
+        history: List[Dict[str, Any]],
+        current_items: List[Dict[str, Any]],
+        *,
+        limit: int,
+        keys: Tuple[str, ...] = ("agent_id", "trace_step", "final_action", "final_response"),
+    ) -> List[Dict[str, Any]]:
+        next_history = list(history)
+        seen = {tuple(item.get(key) for key in keys) for item in next_history}
+        for item in current_items:
+            item_key = tuple(item.get(key) for key in keys)
+            if item_key in seen:
+                continue
+            next_history.append(dict(item))
+            seen.add(item_key)
+        return next_history[-limit:]
+
+    def _write_result(self, result: Dict[str, Any]) -> Path:
+        output_path = self.config.resolved_output_path()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(
+            json.dumps(result, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        return output_path

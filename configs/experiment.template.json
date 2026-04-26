@@ -1,0 +1,45 @@
+{
+  "experiment_name": "baseline_market_run",
+  "symbols": ["AAPL", "TSLA", "SPY"],
+  "data_start": "2024-01-01",
+  "data_end": "2024-12-31",
+  "initial_cash": 100000.0,
+  "steps": 60,
+  "random_seed": 7,
+  "enable_news": true,
+  "enable_risk": true,
+  "agents": [
+    {
+      "type": "market_maker",
+      "agent_id": "mm-1",
+      "enabled": true,
+      "params": {
+        "spread_bps": 20.0,
+        "order_size": 5,
+        "target_position": 50
+      }
+    },
+    {
+      "type": "momentum",
+      "agent_id": "mom-1",
+      "enabled": true,
+      "params": {
+        "lookback_period": 5,
+        "momentum_threshold": 0.01,
+        "order_size": 10
+      }
+    }
+  ],
+  "llm": {
+    "enable_llm_agents": false,
+    "enable_news_agent": true,
+    "enable_evaluator_agent": false,
+    "llm_allow_live_trading": false,
+    "llm_max_tool_calls": 3
+  },
+  "enable_advisor_agent": true,
+  "transaction_cost_bps": 0.0,
+  "slippage_bps": 0.0,
+  "max_position_limit": 200,
+  "output_path": "outputs/experiments/baseline_market_run_7.json"
+}
