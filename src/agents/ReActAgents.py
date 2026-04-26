@@ -7,10 +7,12 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict, deque
+from statistics import mean
 from typing import Any, Dict, List, TYPE_CHECKING
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from .BaseAgent import BaseAgent
 from .ReActAgent import ReActAgent
 from ..environment.event_hub import EV_ORDER_INTENT
 from ..market.models.order import OrderSide, OrderType
@@ -800,3 +802,305 @@ class EvaluatorAgent(ReActAgent):
                 )
             except Exception:
                 pass
+
+
+class AdvisorAgent(BaseAgent):
+    """
+    模拟投研建议 Agent
+
+    职责：读取市场、新闻和 Agent 行为，输出保守的结构化建议卡片。
+    数据不足或风控异常时优先给出观望建议，避免伪确定性。
+    """
+
+    DISCLAIMER = "仅供模拟研究，不构成实盘投资建议。"
+
+    def __init__(
+        self,
+        agent_id: str,
+        exchange: "Exchange",
+        symbols: List[str],
+        news_generator: "NewsGenerator" | None = None,
+        trace_provider: Any = None,
+        memory_store: Any = None,
+    ):
+        super().__init__(agent_id, exchange, symbols, memory_store)
+        self.news_generator = news_generator
+        self.trace_provider = trace_provider or (lambda: [])
+        self._last_trace: Dict[str, Any] = {}
+        self._latest_cards: List[Dict[str, Any]] = []
+        self._price_history: Dict[str, List[float]] = {symbol: [] for symbol in symbols}
+
+    def get_last_trace(self) -> Dict[str, Any]:
+        return dict(self._last_trace)
+
+    def get_latest_cards(self) -> List[Dict[str, Any]]:
+        return [dict(card) for card in self._latest_cards]
+
+    def step(self) -> None:
+        self.step_count += 1
+        observation = self.observe()
+        cards = self._build_cards(observation)
+        self._latest_cards = cards
+        summary = "；".join(
+            f"{card['symbol']}:{card['action']}({card['confidence']}%)"
+            for card in cards
+        ) or "无建议"
+        final_action = "advisor_cards_generated"
+        if cards and all(card.get("status") == "insufficient_data" for card in cards):
+            final_action = "advisor_data_insufficient"
+
+        self.log(
+            f"Advisor 建议更新: {summary}",
+            meta={"event": "advisor_cards", "cards": cards},
+        )
+        self._last_trace = {
+            "step": self.step_count,
+            "agent_id": self.agent_id,
+            "observation": observation,
+            "initial_thought": None,
+            "tool_calls": [],
+            "tool_results": [],
+            "errors": [],
+            "final_response": summary,
+            "final_action": final_action,
+            "advisor_cards": cards,
+        }
+
+    def observe(self) -> Dict[str, Any]:
+        market_data: Dict[str, Any] = {}
+        for symbol in self.symbols:
+            try:
+                market = self.exchange.get_market_data(symbol)
+            except Exception:
+                market = {}
+            market_data[symbol] = market
+
+            price = market.get("mid_price") or market.get("last_price")
+            if price is None:
+                continue
+            history = self._price_history.setdefault(symbol, [])
+            history.append(float(price))
+            if len(history) > 12:
+                del history[:-12]
+
+        recent_news = []
+        if self.news_generator is not None:
+            try:
+                recent_news = self.news_generator.get_recent_news(max(12, len(self.symbols) * 4))
+            except Exception:
+                recent_news = []
+
+        traces = list(self.trace_provider() or [])
+        performance = {}
+        for agent_id in self.exchange.cash_balances:
+            try:
+                performance[agent_id] = self.exchange.get_account(agent_id).get(
+                    "portfolio_value", 0.0
+                )
+            except Exception:
+                performance[agent_id] = 0.0
+
+        return {
+            "market_data": market_data,
+            "recent_news": recent_news,
+            "recent_traces": traces[-12:],
+            "performance": performance,
+        }
+
+    def _build_cards(self, observation: Dict[str, Any]) -> List[Dict[str, Any]]:
+        recent_traces = observation.get("recent_traces", [])
+        return [
+            self._build_symbol_card(
+                symbol=symbol,
+                market=observation.get("market_data", {}).get(symbol, {}),
+                recent_news=[
+                    news
+                    for news in observation.get("recent_news", [])
+                    if news.get("symbol") == symbol
+                ],
+                recent_traces=recent_traces,
+                performance=observation.get("performance", {}),
+            )
+            for symbol in self.symbols
+        ]
+
+    def _build_symbol_card(
+        self,
+        *,
+        symbol: str,
+        market: Dict[str, Any],
+        recent_news: List[Dict[str, Any]],
+        recent_traces: List[Dict[str, Any]],
+        performance: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        history = self._price_history.get(symbol, [])
+        current_price = market.get("mid_price") or market.get("last_price")
+        price_value = round(float(current_price), 2) if current_price is not None else None
+        if price_value is None or len(history) < 3:
+            return {
+                "symbol": symbol,
+                "current_price": price_value,
+                "action": "观望",
+                "time_horizon": "当前仿真周期",
+                "confidence": 20,
+                "recommended_position_pct": 0.0,
+                "stop_loss": None,
+                "take_profit": None,
+                "reason": "数据不足，建议观望，等待更多价格与行为样本。",
+                "risk": "在样本不足时强行判断容易放大噪声。",
+                "counter_view": "若后续价格形成明确趋势，可重新评估方向。",
+                "trigger": "至少积累 3 个以上有效价格点后再生成方向性建议。",
+                "data_summary": f"价格样本={len(history)}，当前无法确认趋势。",
+                "disclaimer": self.DISCLAIMER,
+                "status": "insufficient_data",
+                "analysis_mode": "heuristic_fallback",
+                "updated_step": self.step_count,
+            }
+
+        window = history[-5:]
+        trend_return = self._pct_change(window[0], window[-1])
+        returns = [
+            abs(self._pct_change(prev, curr))
+            for prev, curr in zip(window, window[1:])
+            if prev
+        ]
+        volatility = mean(returns) if returns else 0.0
+        range_ratio = self._pct_change(min(window), max(window)) if min(window) else 0.0
+        spread = market.get("spread")
+        spread_ratio = (
+            abs(float(spread)) / float(price_value)
+            if spread not in (None, 0) and price_value not in (None, 0)
+            else 0.0
+        )
+        risk_rejects = self._count_risk_rejects(symbol, recent_traces)
+        strategy_orders = self._count_strategy_orders(recent_traces)
+        latest_news = recent_news[-1] if recent_news else {}
+        news_change = float(latest_news.get("change_pct", 0.0) or 0.0)
+        news_text = str(latest_news.get("news", "") or "")
+
+        action = "观望"
+        confidence = 45
+        recommended_position = 0.15
+        reason = "价格缺乏明确方向，当前以等待更清晰信号为主。"
+        risk = "若区间突然突破，观望会带来踏空或延迟止损风险。"
+        counter_view = "若价格和 Agent 行为同步转强，可从观望切换到低仓位试错。"
+        trigger = "等待价格脱离近期区间并保持 2 个周期以上。"
+
+        if risk_rejects >= 2:
+            action = "观望"
+            confidence = 28
+            recommended_position = 0.05
+            reason = "最近风控频繁拒单，说明市场或策略执行环境不稳定，应优先保守。"
+            risk = "若后续风险快速缓解，过度保守可能错过修复行情。"
+            counter_view = "若拒单明显减少且价差回归正常，可恢复趋势判断。"
+            trigger = "连续两个周期无风控拒单，且价格波动恢复稳定。"
+        elif trend_return >= 0.03 and volatility <= 0.025:
+            action = "加仓" if strategy_orders > 0 else "买入"
+            confidence = 68
+            recommended_position = 0.35
+            reason = "近期价格持续抬升，短线趋势偏强，适合低到中等仓位顺势跟随。"
+            risk = "趋势延续但情绪升温后，追高回撤风险会快速放大。"
+            counter_view = "若成交跟进不足或风控开始拒单，上涨可能只是短期脉冲。"
+            trigger = f"价格继续站稳 {round(max(window[:-1]), 2)} 上方且价差未明显扩大。"
+        elif trend_return <= -0.03:
+            action = "减仓"
+            confidence = 66
+            recommended_position = 0.1
+            reason = "近期价格连续走弱，弱势结构尚未修复，更适合先降仓位。"
+            risk = "下跌后随时可能出现技术性反弹，过度悲观会增加反抽损失。"
+            counter_view = "若价格快速收复近期中位区间，减仓判断需要回撤重估。"
+            trigger = f"若价格跌破 {round(min(window[:-1]), 2)} 且卖压持续，可继续防守。"
+        elif range_ratio <= 0.015 or volatility >= 0.03:
+            action = "观望"
+            confidence = 42
+            recommended_position = 0.1
+            reason = "价格处于震荡或噪声主导阶段，当前不适合给出强方向判断。"
+            risk = "震荡末端可能演化成突破，观望会牺牲一部分先手。"
+            counter_view = "若后续出现放量突破并且风控平稳，可转向试探性建仓。"
+            trigger = "等待价格突破近期高低点，并观察是否连续延续。"
+
+        if news_change >= 2.5:
+            confidence = max(20, confidence - 8)
+            risk = f"{risk.rstrip('。')}，同时需警惕新闻情绪过热带来的追涨风险。"
+        elif news_change <= -2.5:
+            confidence = max(20, confidence - 5)
+            risk = f"{risk.rstrip('。')}，同时需警惕恐慌性抛压后的技术反弹。"
+
+        if spread_ratio >= 0.01:
+            confidence = max(20, confidence - 8)
+            risk = f"{risk.rstrip('。')}，当前价差偏大，执行成本可能侵蚀预期收益。"
+
+        stop_loss, take_profit = self._build_guardrails(price_value, action)
+        confidence = max(20, min(80, confidence))
+        recommended_position = max(0.0, min(0.5, recommended_position))
+        performance_summary = self._summarize_performance(performance)
+        news_summary = news_text or "暂无显著新闻扰动"
+
+        return {
+            "symbol": symbol,
+            "current_price": price_value,
+            "action": action,
+            "time_horizon": "当前仿真周期",
+            "confidence": confidence,
+            "recommended_position_pct": round(recommended_position, 2),
+            "stop_loss": stop_loss,
+            "take_profit": take_profit,
+            "reason": reason,
+            "risk": risk,
+            "counter_view": counter_view,
+            "trigger": trigger,
+            "data_summary": (
+                f"5-step收益率={trend_return * 100:.2f}%，波动={volatility * 100:.2f}% "
+                f"价差比={spread_ratio * 100:.2f}%，风控拒单={risk_rejects}，"
+                f"最近新闻={news_summary}，Agent表现={performance_summary}"
+            ),
+            "disclaimer": self.DISCLAIMER,
+            "status": "ok",
+            "analysis_mode": "heuristic_fallback",
+            "updated_step": self.step_count,
+        }
+
+    def _count_risk_rejects(self, symbol: str, recent_traces: List[Dict[str, Any]]) -> int:
+        count = 0
+        for trace in recent_traces:
+            if trace.get("agent_type") != "RiskAgent":
+                continue
+            if trace.get("final_action") != "risk_reject":
+                continue
+            observation = trace.get("observation") or {}
+            if observation.get("symbol") in (symbol, None, ""):
+                count += 1
+        return count
+
+    def _count_strategy_orders(self, recent_traces: List[Dict[str, Any]]) -> int:
+        return sum(
+            1
+            for trace in recent_traces
+            if trace.get("agent_type") == "StrategyAgent"
+            and trace.get("final_action") == "submit_order"
+        )
+
+    def _build_guardrails(
+        self, current_price: float, action: str
+    ) -> tuple[float | None, float | None]:
+        if action in {"买入", "加仓"}:
+            return round(current_price * 0.97, 2), round(current_price * 1.05, 2)
+        if action in {"减仓", "卖出"}:
+            return round(current_price * 1.03, 2), round(current_price * 0.95, 2)
+        return round(current_price * 0.96, 2), round(current_price * 1.04, 2)
+
+    def _summarize_performance(self, performance: Dict[str, Any]) -> str:
+        if not performance:
+            return "暂无 Agent 权益样本"
+        ranked = sorted(
+            ((agent_id, float(value or 0.0)) for agent_id, value in performance.items()),
+            key=lambda item: item[1],
+            reverse=True,
+        )
+        top_agent, top_value = ranked[0]
+        return f"{top_agent} 组合价值 {top_value:.2f}"
+
+    def _pct_change(self, start: float, end: float) -> float:
+        if not start:
+            return 0.0
+        return (float(end) - float(start)) / float(start)

@@ -34,6 +34,7 @@ class Step6ServerApiTests(unittest.TestCase):
             server_main.state.active = True
             server_main.state.step = 7
             server_main.state.agent_traces = [{"agent_id": "strategy-agent-1"}]
+            server_main.state.advisor_cards = [{"symbol": "AAPL", "action": "观望"}]
             server_main.state.llm_status = {"requested": True, "enabled": False}
 
         payload = asyncio.run(server_main.get_status())
@@ -41,6 +42,7 @@ class Step6ServerApiTests(unittest.TestCase):
         self.assertTrue(payload["active"])
         self.assertEqual(payload["step"], 7)
         self.assertEqual(payload["agent_traces"][0]["agent_id"], "strategy-agent-1")
+        self.assertEqual(payload["advisor_cards"][0]["symbol"], "AAPL")
         self.assertTrue(payload["llm_status"]["requested"])
 
     def test_start_simulation_passes_llm_config_to_worker(self) -> None:
@@ -49,6 +51,7 @@ class Step6ServerApiTests(unittest.TestCase):
             enable_llm_agents=True,
             enable_news_agent=False,
             enable_risk_agent=True,
+            enable_advisor_agent=False,
             llm_allow_live_trading=False,
             llm_max_tool_calls=4,
         )
@@ -69,6 +72,7 @@ class Step6ServerApiTests(unittest.TestCase):
 
         self.assertTrue(start_config.enable_llm_agents)
         self.assertTrue(start_config.enable_risk_agent)
+        self.assertFalse(start_config.enable_advisor_agent)
         self.assertFalse(start_config.llm_allow_live_trading)
         self.assertEqual(start_config.llm_max_tool_calls, 4)
         self.assertTrue(response["llm_status"]["requested"])

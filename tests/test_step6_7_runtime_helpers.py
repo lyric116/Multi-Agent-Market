@@ -7,6 +7,7 @@ from src.server.runtime_helpers import (
     apply_trace_runtime_status,
     build_llm_status,
     build_tick_payload,
+    extract_advisor_cards,
     extract_agent_traces,
     filter_live_trading_tools,
 )
@@ -31,6 +32,7 @@ class FakeRequest:
     enable_news_agent = True
     enable_risk_agent = False
     enable_evaluator_agent = True
+    enable_advisor_agent = True
     llm_allow_live_trading = False
     llm_max_tool_calls = 0
 
@@ -45,6 +47,7 @@ class RuntimeHelpersTests(unittest.TestCase):
         )
 
         self.assertTrue(config.enable_llm_agents)
+        self.assertTrue(config.enable_advisor_agent)
         self.assertEqual(config.llm_max_tool_calls, 1)
         self.assertEqual([tool.name for tool in filtered], ["get_market_data"])
 
@@ -95,12 +98,23 @@ class RuntimeHelpersTests(unittest.TestCase):
             agent_values={"mm-1": 100000.0},
             news=[],
             agent_traces=[{"agent_id": "strategy-1"}],
+            advisor_cards=[{"symbol": "AAPL", "action": "观望"}],
             llm_status=llm_status,
         )
 
         self.assertTrue(payload["llm_status"]["enabled"])
         self.assertEqual(payload["agent_traces"][0]["agent_id"], "strategy-1")
+        self.assertEqual(payload["advisor_cards"][0]["symbol"], "AAPL")
         self.assertEqual(payload["step"], 3)
+
+    def test_extract_advisor_cards_flattens_latest_cards(self) -> None:
+        class AdvisorStub:
+            def get_latest_cards(self):
+                return [{"symbol": "AAPL", "action": "观望"}]
+
+        cards = extract_advisor_cards([AdvisorStub()])
+
+        self.assertEqual(cards, [{"symbol": "AAPL", "action": "观望"}])
 
     def test_apply_trace_runtime_status_surfaces_llm_errors(self) -> None:
         llm_status = build_llm_status(

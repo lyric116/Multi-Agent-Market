@@ -25,6 +25,7 @@ from .runtime_helpers import (
     apply_trace_runtime_status,
     build_llm_status,
     build_tick_payload,
+    extract_advisor_cards,
     extract_agent_traces,
     filter_live_trading_tools,
 )
@@ -109,6 +110,7 @@ def _state_payload() -> Dict[str, Any]:
         "agent_values": state.agent_values,
         "news": state.news,
         "agent_traces": state.agent_traces,
+        "advisor_cards": state.advisor_cards,
         "llm_status": state.llm_status,
     }
 
@@ -122,6 +124,7 @@ class StartRequest(BaseModel):
     enable_news_agent: bool = True
     enable_risk_agent: bool = False
     enable_evaluator_agent: bool = False
+    enable_advisor_agent: bool = True
     llm_allow_live_trading: bool = True
     llm_max_tool_calls: int = Field(default=3, ge=1, le=10)
 
@@ -150,6 +153,7 @@ class SimState:
         self.agent_values: Dict[str, float] = {}
         self.news: List[Dict[str, Any]] = []
         self.agent_traces: List[Dict[str, Any]] = []
+        self.advisor_cards: List[Dict[str, Any]] = []
         self.llm_status: Dict[str, Any] = _default_llm_status()
         self._lock = threading.Lock()
 
@@ -164,6 +168,7 @@ class SimState:
             self.agent_values = {}
             self.news = []
             self.agent_traces = []
+            self.advisor_cards = []
             self.llm_status = _default_llm_status()
 
 
@@ -206,7 +211,13 @@ def run_simulation(
     在独立线程中运行仿真，完成后通知主线程。
     """
     from src import Exchange, Simulation
-    from src.agents.ReActAgents import EvaluatorAgent, NewsAgent, RiskAgent, StrategyAgent
+    from src.agents.ReActAgents import (
+        AdvisorAgent,
+        EvaluatorAgent,
+        NewsAgent,
+        RiskAgent,
+        StrategyAgent,
+    )
     from src.agents.SimpleAgents import MarketMakerAgent, MomentumAgent
     from src.agents.llm_factory import LLMConfig
     from src.agents.tool.create_tools import create_all_tools
@@ -236,7 +247,9 @@ def run_simulation(
 
         recent_trades: List[Dict[str, Any]] = []
         trace_agents: List[Any] = []
+        advisor_agents: List[Any] = []
         background_agents: List[Any] = []
+        advisor_context: Dict[str, List[Dict[str, Any]]] = {"traces": []}
 
         def on_trade(msg):
             payload = msg.get("payload") or {}
@@ -288,6 +301,16 @@ def run_simulation(
             )
             background_agents.append(risk_agent)
             trace_agents.append(risk_agent)
+
+        if start_config.enable_advisor_agent:
+            advisor_agent = AdvisorAgent(
+                agent_id="advisor-agent-1",
+                exchange=exchange,
+                symbols=symbols,
+                news_generator=news_gen,
+                trace_provider=lambda: list(advisor_context["traces"]),
+            )
+            advisor_agents.append(advisor_agent)
 
         if start_config.enable_llm_agents:
             llm_config = LLMConfig.from_env()
@@ -373,7 +396,13 @@ def run_simulation(
             agent_values = st.get("agent_values", {})
             news_items = _collect_recent_news(news_gen, symbols)
 
-            current_traces = extract_agent_traces(trace_agents, current_step=i + 1)
+            base_traces = extract_agent_traces(trace_agents, current_step=i + 1)
+            advisor_context["traces"] = list(trace_history[-12:]) + list(base_traces)
+            for advisor_agent in advisor_agents:
+                advisor_agent.step()
+            advisor_traces = extract_agent_traces(advisor_agents, current_step=i + 1)
+            current_traces = list(base_traces) + list(advisor_traces)
+            advisor_cards = extract_advisor_cards(advisor_agents)
             trace_history = _append_trace_history(trace_history, current_traces)
             llm_status = apply_trace_runtime_status(llm_status, trace_history)
 
@@ -385,6 +414,7 @@ def run_simulation(
                 agent_values=agent_values,
                 news=news_items,
                 agent_traces=list(trace_history),
+                advisor_cards=advisor_cards,
                 llm_status=llm_status,
             )
 
@@ -396,6 +426,7 @@ def run_simulation(
                 state.agent_values = agent_values
                 state.news = news_items
                 state.agent_traces = list(trace_history)
+                state.advisor_cards = list(advisor_cards)
                 state.llm_status = dict(llm_status)
 
             asyncio.run(manager.broadcast(tick))

@@ -10,6 +10,7 @@ class LLMStartConfig:
     enable_news_agent: bool = True
     enable_risk_agent: bool = False
     enable_evaluator_agent: bool = False
+    enable_advisor_agent: bool = True
     llm_allow_live_trading: bool = True
     llm_max_tool_calls: int = 3
 
@@ -21,6 +22,9 @@ class LLMStartConfig:
             enable_risk_agent=bool(getattr(request, "enable_risk_agent", False)),
             enable_evaluator_agent=bool(
                 getattr(request, "enable_evaluator_agent", False)
+            ),
+            enable_advisor_agent=bool(
+                getattr(request, "enable_advisor_agent", True)
             ),
             llm_allow_live_trading=bool(
                 getattr(request, "llm_allow_live_trading", True)
@@ -89,6 +93,17 @@ def extract_agent_traces(agents: Iterable[Any], current_step: int) -> List[Dict[
     return traces
 
 
+def extract_advisor_cards(agents: Iterable[Any]) -> List[Dict[str, Any]]:
+    cards: List[Dict[str, Any]] = []
+    for agent in agents:
+        card_getter = getattr(agent, "get_latest_cards", None)
+        if not callable(card_getter):
+            continue
+        for card in card_getter() or []:
+            cards.append(dict(card))
+    return cards
+
+
 def apply_trace_runtime_status(
     llm_status: Dict[str, Any], agent_traces: Sequence[Dict[str, Any]]
 ) -> Dict[str, Any]:
@@ -116,6 +131,7 @@ def build_tick_payload(
     agent_values: Dict[str, float],
     news: List[Dict[str, Any]],
     agent_traces: List[Dict[str, Any]],
+    advisor_cards: List[Dict[str, Any]],
     llm_status: Dict[str, Any],
 ) -> Dict[str, Any]:
     return {
@@ -127,5 +143,6 @@ def build_tick_payload(
         "agent_values": agent_values,
         "news": news,
         "agent_traces": agent_traces,
+        "advisor_cards": advisor_cards,
         "llm_status": llm_status,
     }

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { AgentTrace, LLMStatus } from '../App'
+import type { AdvisorCard, AgentTrace, LLMStatus } from '../App'
 import './AgentTracePanel.css'
 
 interface Props {
   traces: AgentTrace[]
   llmStatus: LLMStatus
   agentValues: Record<string, number>
+  advisorCards: AdvisorCard[]
 }
 
 interface AgentSummary {
@@ -30,7 +31,13 @@ function formatData(value: unknown) {
   }
 }
 
-export default function AgentTracePanel({ traces, llmStatus, agentValues }: Props) {
+function advisorTone(action: string) {
+  if (action === '买入' || action === '加仓') return 'bullish'
+  if (action === '卖出' || action === '减仓') return 'defensive'
+  return 'neutral'
+}
+
+export default function AgentTracePanel({ traces, llmStatus, agentValues, advisorCards }: Props) {
   const agentSummaries = useMemo(() => {
     const grouped = new Map<string, AgentSummary>()
     for (const trace of traces) {
@@ -266,7 +273,40 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues }: Prop
 
       <div className="advisor-placeholder">
         <span className="trace-subtitle">Advisor Cards</span>
-        <span>AdvisorAgent 将在后续步骤接入，这里已预留比赛展示区域。</span>
+        {advisorCards.length === 0 && <span>当前没有模拟投研建议。</span>}
+        {advisorCards.length > 0 && (
+          <div className="advisor-card-list">
+            {advisorCards.map((card) => (
+              <article
+                key={`${card.symbol}:${card.updated_step}`}
+                className={`advisor-card advisor-card-${advisorTone(card.action)}`}
+              >
+                <div className="advisor-card-header">
+                  <div>
+                    <strong>{card.symbol}</strong>
+                    <span>{card.time_horizon}</span>
+                  </div>
+                  <div className="advisor-card-header-right">
+                    <span className="advisor-badge">{card.action}</span>
+                    <span>{card.confidence}%</span>
+                  </div>
+                </div>
+                <div className="advisor-card-grid">
+                  <span>现价 {card.current_price ?? 'n/a'}</span>
+                  <span>仓位 {(card.recommended_position_pct * 100).toFixed(0)}%</span>
+                  <span>止损 {card.stop_loss ?? 'n/a'}</span>
+                  <span>止盈 {card.take_profit ?? 'n/a'}</span>
+                </div>
+                <p><strong>理由：</strong>{card.reason}</p>
+                <p><strong>风险：</strong>{card.risk}</p>
+                <p><strong>反方观点：</strong>{card.counter_view}</p>
+                <p><strong>触发条件：</strong>{card.trigger}</p>
+                <p className="advisor-data-summary">{card.data_summary}</p>
+                <p className="advisor-disclaimer">{card.disclaimer}</p>
+              </article>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )

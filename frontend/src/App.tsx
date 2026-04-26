@@ -36,6 +36,26 @@ export interface AgentTrace {
   trace: Record<string, unknown>
 }
 
+export interface AdvisorCard {
+  symbol: string
+  current_price: number | null
+  action: string
+  time_horizon: string
+  confidence: number
+  recommended_position_pct: number
+  stop_loss: number | null
+  take_profit: number | null
+  reason: string
+  risk: string
+  counter_view: string
+  trigger: string
+  data_summary: string
+  disclaimer: string
+  status: string
+  analysis_mode: string
+  updated_step: number
+}
+
 export interface TickData {
   type: string
   step: number
@@ -56,6 +76,7 @@ export interface TickData {
     change_pct: number
   }>
   agent_traces: AgentTrace[]
+  advisor_cards: AdvisorCard[]
   llm_status: LLMStatus
 }
 
@@ -72,6 +93,7 @@ interface StartConfig {
   enable_news_agent: boolean
   enable_risk_agent: boolean
   enable_evaluator_agent: boolean
+  enable_advisor_agent: boolean
   llm_allow_live_trading: boolean
   llm_max_tool_calls: number
 }
@@ -94,6 +116,7 @@ const DEFAULT_CONFIG: StartConfig = {
   enable_news_agent: true,
   enable_risk_agent: false,
   enable_evaluator_agent: false,
+  enable_advisor_agent: true,
   llm_allow_live_trading: false,
   llm_max_tool_calls: 3,
 }
@@ -109,6 +132,7 @@ function App() {
   const [agentValues, setAgentValues] = useState<Record<string, number>>({})
   const [news, setNews] = useState<TickData['news']>([])
   const [agentTraces, setAgentTraces] = useState<AgentTrace[]>([])
+  const [advisorCards, setAdvisorCards] = useState<AdvisorCard[]>([])
   const [llmStatus, setLlmStatus] = useState<LLMStatus>(DEFAULT_LLM_STATUS)
   const wsRef = useRef<WebSocket | null>(null)
 
@@ -126,6 +150,7 @@ function App() {
     setAgentValues(data.agent_values)
     setNews(data.news)
     setAgentTraces(data.agent_traces ?? [])
+    setAdvisorCards(data.advisor_cards ?? [])
     setLlmStatus(data.llm_status ?? DEFAULT_LLM_STATUS)
     setSimActive(data.type === 'tick')
   }, [])
@@ -140,6 +165,7 @@ function App() {
     setAgentValues(data.agent_values)
     setNews(data.news)
     setAgentTraces(data.agent_traces ?? [])
+    setAdvisorCards(data.advisor_cards ?? [])
     setLlmStatus(data.llm_status ?? DEFAULT_LLM_STATUS)
     setTick({
       type: data.type,
@@ -150,6 +176,7 @@ function App() {
       agent_values: data.agent_values,
       news: data.news,
       agent_traces: data.agent_traces ?? [],
+      advisor_cards: data.advisor_cards ?? [],
       llm_status: data.llm_status ?? DEFAULT_LLM_STATUS,
     })
   }, [])
@@ -195,6 +222,7 @@ function App() {
     setAgentValues({})
     setNews([])
     setAgentTraces([])
+    setAdvisorCards([])
     const response = await fetch(`${API_BASE}/api/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -318,6 +346,14 @@ function App() {
             <label className="config-toggle">
               <input
                 type="checkbox"
+                checked={config.enable_advisor_agent}
+                onChange={(event) => updateConfig('enable_advisor_agent', event.target.checked)}
+              />
+              <span>启用 AdvisorAgent</span>
+            </label>
+            <label className="config-toggle">
+              <input
+                type="checkbox"
                 checked={config.llm_allow_live_trading}
                 onChange={(event) => updateConfig('llm_allow_live_trading', event.target.checked)}
               />
@@ -372,7 +408,12 @@ function App() {
             <span className="panel-title">Agent Trace</span>
             <span className="panel-badge">{agentTraces.length}</span>
           </div>
-          <AgentTracePanel traces={agentTraces} llmStatus={llmStatus} agentValues={agentValues} />
+          <AgentTracePanel
+            traces={agentTraces}
+            llmStatus={llmStatus}
+            agentValues={agentValues}
+            advisorCards={advisorCards}
+          />
         </div>
       </main>
     </div>
