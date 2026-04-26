@@ -8,7 +8,7 @@ from ...config import CONFIG
 from ...environment.event_hub import (EV_ORDER_ACK, EV_ORDER_CMD,
                                       EV_ORDER_REJECT, EV_TRADE, EventHub)
 from ...utils.logger import setup_logger
-from .order import Order, OrderSide, OrderType, Trade
+from .order import Order, OrderSide, OrderStatus, OrderType, Trade
 from .orderbook import OrderBook
 
 logger = setup_logger(__name__)
@@ -177,8 +177,9 @@ class Exchange:
             timestamp=self.current_time,
         )
 
-        if not self._risk_check(order):
-            raise ValueError(f"Risk check failed for order {order}")
+        risk_error = self._risk_check(order)
+        if risk_error is not None:
+            raise ValueError(risk_error)
 
         self.order_records[order.order_id] = order
         trades = self.order_books[symbol].add_order(order)
@@ -222,22 +223,32 @@ class Exchange:
 
         return order, trades
 
-    def _risk_check(self, order: Order) -> bool:
-        """风险检查（优化错误处理）/ Risk check with improved error handling"""
+    def _risk_check(self, order: Order) -> Optional[str]:
+        """风险检查，返回明确拒绝原因；通过时返回 None。"""
         aid = order.agent_id
 
         if order.is_buy:
             required = self._estimate_buy_cost(order)
             if required is None:
-                logger.warning(
-                    f"Cannot estimate cost for market order {order.order_id}: "
-                    f"orderbook for {order.symbol} is empty"
+                return (
+                    "Insufficient liquidity: cannot estimate market buy cost "
+                    f"for {order.symbol}"
                 )
-                return False
-            return self.cash_balances[aid] >= required
+            available_cash = self.cash_balances[aid]
+            if available_cash < required:
+                return (
+                    f"Insufficient cash: available={available_cash:.2f}, "
+                    f"required={required:.2f}"
+                )
+            return None
 
         pos = self.position_records[aid].get(order.symbol, 0)
-        return pos >= order.quantity
+        if pos < order.quantity:
+            return (
+                f"Insufficient position: available={pos}, "
+                f"required={order.quantity}"
+            )
+        return None
 
     def _estimate_buy_cost(self, order: Order) -> Optional[float]:
         if order.order_type == OrderType.LIMIT:
@@ -280,6 +291,30 @@ class Exchange:
 
     def get_order_book(self, symbol: str) -> Optional[OrderBook]:
         return self.order_books.get(symbol)
+
+    def get_order(self, order_id: str) -> Optional[Order]:
+        return self.order_records.get(order_id)
+
+    def list_orders(
+        self,
+        agent_id: Optional[str] = None,
+        symbol: Optional[str] = None,
+        active_only: bool = False,
+    ) -> List[Order]:
+        orders = list(self.order_records.values())
+
+        if agent_id is not None:
+            orders = [order for order in orders if order.agent_id == agent_id]
+        if symbol is not None:
+            orders = [order for order in orders if order.symbol == symbol]
+        if active_only:
+            orders = [
+                order
+                for order in orders
+                if order.status not in (OrderStatus.FILLED, OrderStatus.CANCELLED)
+            ]
+
+        return orders
 
     def get_account(self, agent_id: str) -> Dict:
         if agent_id not in self.cash_balances:

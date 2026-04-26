@@ -13,6 +13,15 @@ from ...market.models.exchange import Exchange
 from ...market.models.order import OrderSide, OrderType
 
 
+def _trade_payload_for_agent(trade: Any, agent_id: str) -> Dict[str, Any]:
+    payload = trade.to_dict()
+    payload["side"] = "buy" if trade.buyer_id == agent_id else "sell"
+    payload["counterparty_id"] = (
+        trade.seller_id if trade.buyer_id == agent_id else trade.buyer_id
+    )
+    return payload
+
+
 class GetMarketDataInput(BaseModel):
     """获取市场数据的输入参数"""
 
@@ -41,9 +50,18 @@ class GetMarketDataTool(BaseTool):
         """执行工具"""
         try:
             data = self.exchange.get_market_data(symbol)
-            return {"success": True, "data": data}
+            return {
+                "success": True,
+                "symbol": symbol,
+                "market_data": data,
+                "data": data,
+            }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {
+                "success": False,
+                "symbol": symbol,
+                "error": str(e),
+            }
 
     async def _arun(self, symbol: str) -> Dict[str, Any]:
         """异步执行（暂不支持）"""
@@ -76,13 +94,19 @@ class GetAccountTool(BaseTool):
     def _run(self) -> Dict[str, Any]:
         """执行工具"""
         try:
+            account = self.exchange.get_account(self.agent_id)
             return {
                 "success": True,
                 "agent_id": self.agent_id,
-                "data": self.exchange.get_account(self.agent_id),
+                "account": account,
+                "data": account,
             }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {
+                "success": False,
+                "agent_id": self.agent_id,
+                "error": str(e),
+            }
 
     async def _arun(self) -> Dict[str, Any]:
         """异步执行（暂不支持）"""
@@ -160,23 +184,28 @@ class SubmitOrderTool(BaseTool):
             order_payload = order.to_dict()
             trade_payloads = []
             for trade in trades:
-                serialized = trade.to_dict()
-                serialized["counterparty_id"] = (
-                    trade.seller_id
-                    if orderSide == OrderSide.BUY
-                    else trade.buyer_id
-                )
-                serialized["side"] = orderSide.value
-                trade_payloads.append(serialized)
+                trade_payloads.append(_trade_payload_for_agent(trade, self.agent_id))
 
             return {
                 "success": True,
                 **order_payload,
+                "agent_id": self.agent_id,
                 "num_trades": len(trades),
                 "trades": trade_payloads,
+                "reject_reason": None,
             }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {
+                "success": False,
+                "agent_id": self.agent_id,
+                "symbol": symbol,
+                "side": side,
+                "order_type": order_type,
+                "quantity": quantity,
+                "price": price,
+                "error": str(e),
+                "reject_reason": str(e),
+            }
 
     async def _arun(
         self,
@@ -242,18 +271,25 @@ class GetTradeHistoryTool(BaseTool):
             return {
                 "success": True,
                 "agent_id": self.agent_id,
+                "symbol": symbol,
+                "limit": limit,
+                "after_ts": after_ts,
                 "num_trades": len(trades),
                 "trades": [
-                    {
-                        **t.to_dict(),
-                        "side": "buy" if t.buyer_id == self.agent_id else "sell",
-                    }
+                    _trade_payload_for_agent(t, self.agent_id)
                     for t in trades
                 ],
                 "truncated": total > limit,
             }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {
+                "success": False,
+                "agent_id": self.agent_id,
+                "symbol": symbol,
+                "limit": limit,
+                "after_ts": after_ts,
+                "error": str(e),
+            }
 
     async def _arun(
         self,
@@ -263,6 +299,60 @@ class GetTradeHistoryTool(BaseTool):
     ) -> Dict[str, Any]:
         """异步执行（暂不支持）"""
         raise NotImplementedError("get_trade_history does not support async")
+
+
+class GetOrderStatusInput(BaseModel):
+    """查询订单状态的输入参数"""
+
+    order_id: str = Field(description="订单 ID")
+
+
+class GetOrderStatusTool(BaseTool):
+    """查询订单状态工具"""
+
+    name: str = "get_order_status"
+    description: str = """查询指定订单的当前状态。
+    返回订单基础字段、成交进度和状态。"""
+
+    args_schema: type[BaseModel] = GetOrderStatusInput
+    exchange: Exchange = Field(exclude=True)
+    agent_id: str = Field(exclude=True)
+
+    class Config:
+        arbitrary_types_allowed = True
+
+    def _run(self, order_id: str) -> Dict[str, Any]:
+        try:
+            order = self.exchange.get_order(order_id)
+            if order is None:
+                return {
+                    "success": False,
+                    "agent_id": self.agent_id,
+                    "order_id": order_id,
+                    "error": "order not found",
+                }
+            if order.agent_id != self.agent_id:
+                return {
+                    "success": False,
+                    "agent_id": self.agent_id,
+                    "order_id": order_id,
+                    "error": "order does not belong to agent",
+                }
+            return {
+                "success": True,
+                "agent_id": self.agent_id,
+                **order.to_dict(),
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "agent_id": self.agent_id,
+                "order_id": order_id,
+                "error": str(e),
+            }
+
+    async def _arun(self, order_id: str) -> Dict[str, Any]:
+        raise NotImplementedError("get_order_status does not support async")
 
 
 def create_market_tools(
@@ -289,4 +379,5 @@ def create_market_tools(
         GetAccountTool(exchange=exchange, agent_id=resolved_agent_id),
         SubmitOrderTool(exchange=exchange, agent_id=resolved_agent_id),
         GetTradeHistoryTool(exchange=exchange, agent_id=resolved_agent_id),
+        GetOrderStatusTool(exchange=exchange, agent_id=resolved_agent_id),
     ]
