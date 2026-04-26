@@ -7,11 +7,11 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict, deque
-from statistics import mean
 from typing import Any, Dict, List, TYPE_CHECKING
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from .advisor_metrics import build_indicator_snapshot
 from .BaseAgent import BaseAgent
 from .ReActAgent import ReActAgent
 from ..environment.event_hub import EV_ORDER_INTENT
@@ -829,6 +829,7 @@ class AdvisorAgent(BaseAgent):
         self._last_trace: Dict[str, Any] = {}
         self._latest_cards: List[Dict[str, Any]] = []
         self._price_history: Dict[str, List[float]] = {symbol: [] for symbol in symbols}
+        self._spread_history: Dict[str, List[float]] = {symbol: [] for symbol in symbols}
 
     def get_last_trace(self) -> Dict[str, Any]:
         return dict(self._last_trace)
@@ -891,20 +892,18 @@ class AdvisorAgent(BaseAgent):
                 recent_news = []
 
         traces = list(self.trace_provider() or [])
-        performance = {}
+        account_snapshots = {}
         for agent_id in self.exchange.cash_balances:
             try:
-                performance[agent_id] = self.exchange.get_account(agent_id).get(
-                    "portfolio_value", 0.0
-                )
+                account_snapshots[agent_id] = self.exchange.get_account(agent_id)
             except Exception:
-                performance[agent_id] = 0.0
+                account_snapshots[agent_id] = {}
 
         return {
             "market_data": market_data,
             "recent_news": recent_news,
             "recent_traces": traces[-12:],
-            "performance": performance,
+            "account_snapshots": account_snapshots,
         }
 
     def _build_cards(self, observation: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -919,7 +918,7 @@ class AdvisorAgent(BaseAgent):
                     if news.get("symbol") == symbol
                 ],
                 recent_traces=recent_traces,
-                performance=observation.get("performance", {}),
+                account_snapshots=observation.get("account_snapshots", {}),
             )
             for symbol in self.symbols
         ]
@@ -931,15 +930,39 @@ class AdvisorAgent(BaseAgent):
         market: Dict[str, Any],
         recent_news: List[Dict[str, Any]],
         recent_traces: List[Dict[str, Any]],
-        performance: Dict[str, Any],
+        account_snapshots: Dict[str, Any],
     ) -> Dict[str, Any]:
-        history = self._price_history.get(symbol, [])
-        current_price = market.get("mid_price") or market.get("last_price")
-        price_value = round(float(current_price), 2) if current_price is not None else None
-        if price_value is None or len(history) < 3:
+        spread = market.get("spread")
+        if spread is not None:
+            history = self._spread_history.setdefault(symbol, [])
+            history.append(float(spread))
+            if len(history) > 12:
+                del history[:-12]
+
+        indicators = build_indicator_snapshot(
+            symbol=symbol,
+            market=market,
+            price_history=self._price_history.get(symbol, []),
+            spread_history=self._spread_history.get(symbol, []),
+            recent_trades=self.exchange.get_trade_history(symbol=symbol)[-12:],
+            recent_news=recent_news,
+            recent_traces=recent_traces,
+            account_snapshots=account_snapshots,
+            current_step=self.step_count,
+        )
+
+        market_indicators = indicators["market"]
+        technical_indicators = indicators["technical"]
+        behavior_indicators = indicators["agent_behavior"]
+        risk_indicators = indicators["risk"]
+        news_indicators = indicators["news"]
+
+        price_value = market_indicators.get("current_price")
+        price_samples = int(market_indicators.get("price_samples") or 0)
+        if price_value is None or price_samples < 3:
             return {
                 "symbol": symbol,
-                "current_price": price_value,
+                "current_price": None if price_value is None else round(float(price_value), 2),
                 "action": "观望",
                 "time_horizon": "当前仿真周期",
                 "confidence": 20,
@@ -950,33 +973,29 @@ class AdvisorAgent(BaseAgent):
                 "risk": "在样本不足时强行判断容易放大噪声。",
                 "counter_view": "若后续价格形成明确趋势，可重新评估方向。",
                 "trigger": "至少积累 3 个以上有效价格点后再生成方向性建议。",
-                "data_summary": f"价格样本={len(history)}，当前无法确认趋势。",
+                "data_summary": f"价格样本={price_samples}，当前无法确认趋势。",
                 "disclaimer": self.DISCLAIMER,
                 "status": "insufficient_data",
                 "analysis_mode": "heuristic_fallback",
                 "updated_step": self.step_count,
+                "indicators": indicators,
             }
 
-        window = history[-5:]
-        trend_return = self._pct_change(window[0], window[-1])
-        returns = [
-            abs(self._pct_change(prev, curr))
-            for prev, curr in zip(window, window[1:])
-            if prev
-        ]
-        volatility = mean(returns) if returns else 0.0
-        range_ratio = self._pct_change(min(window), max(window)) if min(window) else 0.0
-        spread = market.get("spread")
-        spread_ratio = (
-            abs(float(spread)) / float(price_value)
-            if spread not in (None, 0) and price_value not in (None, 0)
-            else 0.0
-        )
-        risk_rejects = self._count_risk_rejects(symbol, recent_traces)
-        strategy_orders = self._count_strategy_orders(recent_traces)
-        latest_news = recent_news[-1] if recent_news else {}
-        news_change = float(latest_news.get("change_pct", 0.0) or 0.0)
-        news_text = str(latest_news.get("news", "") or "")
+        price_value = round(float(price_value), 2)
+        trend_return = float(market_indicators.get("recent_return") or 0.0)
+        volatility = float(market_indicators.get("volatility") or 0.0)
+        spread_ratio = float(market_indicators.get("spread_ratio") or 0.0)
+        range_ratio = float(technical_indicators.get("range_ratio") or 0.0)
+        risk_rejects = int(behavior_indicators.get("risk_reject_count") or 0)
+        buy_count = int(behavior_indicators.get("buy_agent_count") or 0)
+        sell_count = int(behavior_indicators.get("sell_agent_count") or 0)
+        drawdown = float(technical_indicators.get("drawdown") or 0.0)
+        breakout_signal = str(technical_indicators.get("breakout_signal") or "range")
+        news_sentiment = str(news_indicators.get("news_sentiment") or "neutral")
+        news_intensity = float(news_indicators.get("news_intensity") or 0.0)
+        news_alignment = str(news_indicators.get("news_price_alignment") or "unknown")
+        news_type = str(news_indicators.get("news_type") or "none")
+        news_text = str(recent_news[-1].get("news", "") or "") if recent_news else "暂无显著新闻扰动"
 
         action = "观望"
         confidence = 45
@@ -994,23 +1013,28 @@ class AdvisorAgent(BaseAgent):
             risk = "若后续风险快速缓解，过度保守可能错过修复行情。"
             counter_view = "若拒单明显减少且价差回归正常，可恢复趋势判断。"
             trigger = "连续两个周期无风控拒单，且价格波动恢复稳定。"
-        elif trend_return >= 0.03 and volatility <= 0.025:
-            action = "加仓" if strategy_orders > 0 else "买入"
+        elif (
+            trend_return >= 0.03
+            and volatility <= 0.025
+            and breakout_signal != "down_breakdown"
+            and not risk_indicators.get("high_volatility")
+        ):
+            action = "加仓" if buy_count >= sell_count else "买入"
             confidence = 68
             recommended_position = 0.35
             reason = "近期价格持续抬升，短线趋势偏强，适合低到中等仓位顺势跟随。"
             risk = "趋势延续但情绪升温后，追高回撤风险会快速放大。"
             counter_view = "若成交跟进不足或风控开始拒单，上涨可能只是短期脉冲。"
-            trigger = f"价格继续站稳 {round(max(window[:-1]), 2)} 上方且价差未明显扩大。"
-        elif trend_return <= -0.03:
+            trigger = "价格继续维持上破结构，且 Agent 行为未转向防守。"
+        elif trend_return <= -0.03 or breakout_signal == "down_breakdown":
             action = "减仓"
             confidence = 66
             recommended_position = 0.1
             reason = "近期价格连续走弱，弱势结构尚未修复，更适合先降仓位。"
             risk = "下跌后随时可能出现技术性反弹，过度悲观会增加反抽损失。"
             counter_view = "若价格快速收复近期中位区间，减仓判断需要回撤重估。"
-            trigger = f"若价格跌破 {round(min(window[:-1]), 2)} 且卖压持续，可继续防守。"
-        elif range_ratio <= 0.015 or volatility >= 0.03:
+            trigger = "若价格继续走弱且卖盘占优，可继续保持防守姿态。"
+        elif range_ratio <= 0.015 or volatility >= 0.03 or breakout_signal == "range":
             action = "观望"
             confidence = 42
             recommended_position = 0.1
@@ -1019,22 +1043,24 @@ class AdvisorAgent(BaseAgent):
             counter_view = "若后续出现放量突破并且风控平稳，可转向试探性建仓。"
             trigger = "等待价格突破近期高低点，并观察是否连续延续。"
 
-        if news_change >= 2.5:
+        if news_sentiment == "positive" and news_intensity >= 0.025:
             confidence = max(20, confidence - 8)
             risk = f"{risk.rstrip('。')}，同时需警惕新闻情绪过热带来的追涨风险。"
-        elif news_change <= -2.5:
+        elif news_sentiment == "negative" and news_intensity >= 0.025:
             confidence = max(20, confidence - 5)
             risk = f"{risk.rstrip('。')}，同时需警惕恐慌性抛压后的技术反弹。"
 
         if spread_ratio >= 0.01:
             confidence = max(20, confidence - 8)
             risk = f"{risk.rstrip('。')}，当前价差偏大，执行成本可能侵蚀预期收益。"
+        if risk_indicators.get("abnormal_trade_flag"):
+            confidence = max(20, confidence - 5)
+            risk = f"{risk.rstrip('。')}，近期成交异常放大，说明短时噪声可能增强。"
 
         stop_loss, take_profit = self._build_guardrails(price_value, action)
         confidence = max(20, min(80, confidence))
         recommended_position = max(0.0, min(0.5, recommended_position))
-        performance_summary = self._summarize_performance(performance)
-        news_summary = news_text or "暂无显著新闻扰动"
+        performance_summary = self._summarize_performance(account_snapshots)
 
         return {
             "symbol": symbol,
@@ -1050,35 +1076,20 @@ class AdvisorAgent(BaseAgent):
             "counter_view": counter_view,
             "trigger": trigger,
             "data_summary": (
-                f"5-step收益率={trend_return * 100:.2f}%，波动={volatility * 100:.2f}% "
-                f"价差比={spread_ratio * 100:.2f}%，风控拒单={risk_rejects}，"
-                f"最近新闻={news_summary}，Agent表现={performance_summary}"
+                f"市场[收益率={trend_return * 100:.2f}%，波动={volatility * 100:.2f}%，"
+                f"价差比={spread_ratio * 100:.2f}%，深度={market_indicators.get('order_book_depth', 0)}] "
+                f"技术[突破={breakout_signal}，回撤={drawdown * 100:.2f}%] "
+                f"行为[buy={buy_count}, sell={sell_count}, reject={risk_rejects}] "
+                f"风险[cash={float(risk_indicators.get('cash_ratio') or 0.0) * 100:.2f}%] "
+                f"新闻[{news_type}/{news_sentiment}/{news_alignment}] "
+                f"摘要={news_text}，Agent表现={performance_summary}"
             ),
             "disclaimer": self.DISCLAIMER,
             "status": "ok",
             "analysis_mode": "heuristic_fallback",
             "updated_step": self.step_count,
+            "indicators": indicators,
         }
-
-    def _count_risk_rejects(self, symbol: str, recent_traces: List[Dict[str, Any]]) -> int:
-        count = 0
-        for trace in recent_traces:
-            if trace.get("agent_type") != "RiskAgent":
-                continue
-            if trace.get("final_action") != "risk_reject":
-                continue
-            observation = trace.get("observation") or {}
-            if observation.get("symbol") in (symbol, None, ""):
-                count += 1
-        return count
-
-    def _count_strategy_orders(self, recent_traces: List[Dict[str, Any]]) -> int:
-        return sum(
-            1
-            for trace in recent_traces
-            if trace.get("agent_type") == "StrategyAgent"
-            and trace.get("final_action") == "submit_order"
-        )
 
     def _build_guardrails(
         self, current_price: float, action: str
@@ -1089,18 +1100,19 @@ class AdvisorAgent(BaseAgent):
             return round(current_price * 1.03, 2), round(current_price * 0.95, 2)
         return round(current_price * 0.96, 2), round(current_price * 1.04, 2)
 
-    def _summarize_performance(self, performance: Dict[str, Any]) -> str:
-        if not performance:
+    def _summarize_performance(self, account_snapshots: Dict[str, Any]) -> str:
+        if not account_snapshots:
             return "暂无 Agent 权益样本"
         ranked = sorted(
-            ((agent_id, float(value or 0.0)) for agent_id, value in performance.items()),
+            (
+                (
+                    agent_id,
+                    float((snapshot or {}).get("portfolio_value", 0.0) or 0.0),
+                )
+                for agent_id, snapshot in account_snapshots.items()
+            ),
             key=lambda item: item[1],
             reverse=True,
         )
         top_agent, top_value = ranked[0]
         return f"{top_agent} 组合价值 {top_value:.2f}"
-
-    def _pct_change(self, start: float, end: float) -> float:
-        if not start:
-            return 0.0
-        return (float(end) - float(start)) / float(start)

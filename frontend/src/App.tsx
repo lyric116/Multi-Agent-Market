@@ -54,6 +54,7 @@ export interface AdvisorCard {
   status: string
   analysis_mode: string
   updated_step: number
+  indicators?: Record<string, unknown>
 }
 
 export interface TickData {
