@@ -5,6 +5,16 @@ import './AgentTracePanel.css'
 interface Props {
   traces: AgentTrace[]
   llmStatus: LLMStatus
+  agentValues: Record<string, number>
+}
+
+interface AgentSummary {
+  agentId: string
+  agentType: string
+  latestTrace: AgentTrace
+  traceCount: number
+  counts: Record<string, number>
+  value?: number
 }
 
 function traceKey(trace: AgentTrace) {
@@ -20,21 +30,73 @@ function formatData(value: unknown) {
   }
 }
 
-export default function AgentTracePanel({ traces, llmStatus }: Props) {
-  const recentTraces = useMemo(() => [...traces].slice(-10).reverse(), [traces])
+export default function AgentTracePanel({ traces, llmStatus, agentValues }: Props) {
+  const agentSummaries = useMemo(() => {
+    const grouped = new Map<string, AgentSummary>()
+    for (const trace of traces) {
+      const existing = grouped.get(trace.agent_id)
+      if (!existing) {
+        grouped.set(trace.agent_id, {
+          agentId: trace.agent_id,
+          agentType: trace.agent_type,
+          latestTrace: trace,
+          traceCount: 1,
+          counts: { [trace.final_action ?? 'unknown']: 1 },
+          value: agentValues[trace.agent_id],
+        })
+        continue
+      }
+      existing.traceCount += 1
+      existing.latestTrace = trace
+      existing.counts[trace.final_action ?? 'unknown'] = (existing.counts[trace.final_action ?? 'unknown'] ?? 0) + 1
+      existing.value = agentValues[trace.agent_id]
+    }
+    return Array.from(grouped.values()).sort((left, right) => {
+      const leftTick = left.latestTrace.tick
+      const rightTick = right.latestTrace.tick
+      return rightTick - leftTick
+    })
+  }, [traces, agentValues])
+
+  const riskTraces = useMemo(
+    () => traces.filter((trace) => trace.agent_type === 'RiskAgent').slice(-6).reverse(),
+    [traces],
+  )
+
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null)
   const [selectedTraceKey, setSelectedTraceKey] = useState<string | null>(null)
 
   useEffect(() => {
-    if (recentTraces.length === 0) {
+    if (agentSummaries.length === 0) {
+      setSelectedAgentId(null)
+      return
+    }
+    const preferred = agentSummaries.find((summary) => summary.agentType !== 'RiskAgent') ?? agentSummaries[0]
+    if (!selectedAgentId || !agentSummaries.some((summary) => summary.agentId === selectedAgentId)) {
+      setSelectedAgentId(preferred.agentId)
+    }
+  }, [agentSummaries, selectedAgentId])
+
+  const selectedAgentTraces = useMemo(
+    () => traces.filter((trace) => trace.agent_id === selectedAgentId).slice(-8).reverse(),
+    [selectedAgentId, traces],
+  )
+
+  useEffect(() => {
+    if (selectedAgentTraces.length === 0) {
       setSelectedTraceKey(null)
       return
     }
-    if (!selectedTraceKey || !recentTraces.some((trace) => traceKey(trace) === selectedTraceKey)) {
-      setSelectedTraceKey(traceKey(recentTraces[0]))
+    if (!selectedTraceKey || !selectedAgentTraces.some((trace) => traceKey(trace) === selectedTraceKey)) {
+      setSelectedTraceKey(traceKey(selectedAgentTraces[0]))
     }
-  }, [recentTraces, selectedTraceKey])
+  }, [selectedAgentTraces, selectedTraceKey])
 
-  const selectedTrace = recentTraces.find((trace) => traceKey(trace) === selectedTraceKey) ?? recentTraces[0] ?? null
+  const selectedTrace =
+    selectedAgentTraces.find((trace) => traceKey(trace) === selectedTraceKey) ??
+    selectedAgentTraces[0] ??
+    null
+  const selectedSummary = agentSummaries.find((summary) => summary.agentId === selectedAgentId) ?? null
 
   return (
     <div className="trace-shell">
@@ -45,28 +107,79 @@ export default function AgentTracePanel({ traces, llmStatus }: Props) {
         {llmStatus.reason && <span className="trace-runtime-note">{llmStatus.reason}</span>}
       </div>
 
-      <div className="trace-layout">
-        <div className="trace-history">
-          {recentTraces.length === 0 && (
-            <div className="trace-empty">等待 Agent 产生新的决策 trace。</div>
-          )}
-          {recentTraces.map((trace) => (
+      <div className="trace-topology">
+        <div className="agent-roster">
+          <div className="trace-subtitle">Agent List</div>
+          {agentSummaries.length === 0 && <div className="trace-empty compact">等待 Agent 产生活动。</div>}
+          {agentSummaries.map((summary) => (
             <button
-              key={traceKey(trace)}
-              className={`trace-history-item ${traceKey(trace) === selectedTraceKey ? 'active' : ''}`}
-              onClick={() => setSelectedTraceKey(traceKey(trace))}
+              key={summary.agentId}
+              className={`agent-card ${summary.agentId === selectedAgentId ? 'active' : ''}`}
+              onClick={() => setSelectedAgentId(summary.agentId)}
               type="button"
             >
-              <span className="trace-history-top">
-                <strong>{trace.agent_id}</strong>
-                <span>Tick {trace.tick}</span>
-              </span>
-              <span className="trace-history-bottom">
-                <span>{trace.final_action ?? 'unknown'}</span>
-                {trace.errors.length > 0 && <span className="trace-error-count">{trace.errors.length} err</span>}
-              </span>
+              <div className="agent-card-top">
+                <strong>{summary.agentId}</strong>
+                <span>{summary.agentType}</span>
+              </div>
+              <div className="agent-card-grid">
+                <span>Latest: {summary.latestTrace.final_action ?? 'n/a'}</span>
+                <span>Traces: {summary.traceCount}</span>
+                <span>Value: {summary.value?.toFixed(2) ?? 'n/a'}</span>
+                <span>Errors: {summary.latestTrace.errors.length}</span>
+              </div>
             </button>
           ))}
+        </div>
+
+        <div className="trace-timeline">
+          <div className="trace-subtitle">Timeline</div>
+          {selectedSummary && (
+            <div className="trace-summary trace-summary-secondary">
+              <div>
+                <span className="trace-label">Submit</span>
+                <strong>{selectedSummary.counts.submit_order ?? 0}</strong>
+              </div>
+              <div>
+                <span className="trace-label">Hold</span>
+                <strong>{selectedSummary.counts.hold ?? 0}</strong>
+              </div>
+              <div>
+                <span className="trace-label">Errors</span>
+                <strong>{selectedSummary.counts.decision_error ?? 0}</strong>
+              </div>
+            </div>
+          )}
+          <div className="timeline-list">
+            {selectedAgentTraces.length === 0 && <div className="trace-empty compact">选择 Agent 后查看最近决策。</div>}
+            {selectedAgentTraces.map((trace) => (
+              <button
+                key={traceKey(trace)}
+                className={`timeline-item ${traceKey(trace) === selectedTraceKey ? 'active' : ''}`}
+                onClick={() => setSelectedTraceKey(traceKey(trace))}
+                type="button"
+              >
+                <span className="timeline-item-top">
+                  <strong>Tick {trace.tick}</strong>
+                  <span>{trace.final_action ?? 'n/a'}</span>
+                </span>
+                <span className="timeline-item-bottom">
+                  {trace.final_response || '无返回'}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="trace-subtitle">Risk Audit</div>
+          <div className="risk-list">
+            {riskTraces.length === 0 && <div className="trace-empty compact">当前没有风控审计事件。</div>}
+            {riskTraces.map((trace) => (
+              <div key={traceKey(trace)} className={`risk-item ${trace.final_action === 'risk_reject' ? 'reject' : 'pass'}`}>
+                <strong>{trace.final_action}</strong>
+                <span>{trace.final_response}</span>
+              </div>
+            ))}
+          </div>
         </div>
 
         <div className="trace-detail">
@@ -149,6 +262,11 @@ export default function AgentTracePanel({ traces, llmStatus }: Props) {
             </>
           )}
         </div>
+      </div>
+
+      <div className="advisor-placeholder">
+        <span className="trace-subtitle">Advisor Cards</span>
+        <span>AdvisorAgent 将在后续步骤接入，这里已预留比赛展示区域。</span>
       </div>
     </div>
   )

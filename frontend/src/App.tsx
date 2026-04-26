@@ -372,7 +372,7 @@ function App() {
             <span className="panel-title">Agent Trace</span>
             <span className="panel-badge">{agentTraces.length}</span>
           </div>
-          <AgentTracePanel traces={agentTraces} llmStatus={llmStatus} />
+          <AgentTracePanel traces={agentTraces} llmStatus={llmStatus} agentValues={agentValues} />
         </div>
       </main>
     </div>
