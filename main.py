@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 
 # 加载 .env 文件
 _dotenv_path = Path(__file__).parent / ".env"
-load_dotenv(_dotenv_path)
+load_dotenv(_dotenv_path, override=True)
 
 from src import Exchange, Simulation
 from src.agents.llm_factory import LLMConfig

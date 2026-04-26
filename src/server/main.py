@@ -22,7 +22,7 @@ from pydantic import BaseModel
 _server_dir = Path(__file__).resolve().parent
 _project_root = _server_dir.parent.parent
 _env_file = _project_root / ".env"
-load_dotenv(_env_file)
+load_dotenv(_env_file, override=True)
 
 
 # ---------- Pydantic Models ----------
