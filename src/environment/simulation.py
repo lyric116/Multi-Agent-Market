@@ -180,6 +180,7 @@ class Simulation:
         self.current_step += 1
 
         stats["step"] = self.current_step
+        stats["date"] = (row or {}).get("date")
         stats["elapsed_time"] = time.time() - t0
 
         key = str((row or {}).get("date") or self.exchange.current_time)

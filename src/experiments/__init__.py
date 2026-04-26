@@ -1,4 +1,5 @@
 from .config import AgentSpec, ExperimentConfig, LLMExperimentConfig
+from .metrics import build_experiment_metrics
 from .runner import ExperimentRunner
 
 __all__ = [
@@ -6,4 +7,5 @@ __all__ = [
     "ExperimentConfig",
     "ExperimentRunner",
     "LLMExperimentConfig",
+    "build_experiment_metrics",
 ]

@@ -17,9 +17,17 @@ from src.agents.llm_factory import LLMConfig
 from src.agents.tool.create_tools import create_all_tools
 from src.data import DataFeed, DataLoader
 from src.data.NewsGenerator import NewsGenerator
-from src.environment.event_hub import EV_NEWS, EV_ORDER_REJECT, EV_TRADE, EventHub
+from src.environment.event_hub import (
+    EV_NEWS,
+    EV_ORDER_ACK,
+    EV_ORDER_INTENT,
+    EV_ORDER_REJECT,
+    EV_TRADE,
+    EventHub,
+)
 
 from .config import AgentSpec, ExperimentConfig
+from .metrics import build_experiment_metrics
 
 
 class ExperimentRunner:
@@ -46,14 +54,17 @@ class ExperimentRunner:
         )
 
         data_feed = self._build_data_feed(exchange)
-        self._filter_data_feed(data_feed)
         sim.data_feed = data_feed
 
         event_log = {
+            "order_intents": [],
+            "order_acks": [],
             "trades": [],
             "rejections": [],
             "news": [],
         }
+        hub.on(EV_ORDER_INTENT, lambda msg: event_log["order_intents"].append(msg.get("payload") or {}))
+        hub.on(EV_ORDER_ACK, lambda msg: event_log["order_acks"].append(msg.get("payload") or {}))
         hub.on(EV_TRADE, lambda msg: event_log["trades"].append(msg.get("payload") or {}))
         hub.on(EV_ORDER_REJECT, lambda msg: event_log["rejections"].append(msg.get("payload") or {}))
         hub.on(EV_NEWS, lambda msg: event_log["news"].append(msg.get("payload") or {}))
@@ -126,11 +137,28 @@ class ExperimentRunner:
                     "date": step_snapshot.get("date"),
                     "prices": step_snapshot.get("prices", {}),
                     "spreads": step_snapshot.get("spreads", {}),
+                    "volumes": step_snapshot.get("volumes", {}),
+                    "depths": self._collect_depths(exchange),
                     "agent_values": step_snapshot.get("agent_values", {}),
                     "advisor_cards": current_cards,
                 }
             )
 
+        final_accounts = {
+            agent_id: exchange.get_account(agent_id)
+            for agent_id in exchange.cash_balances
+        }
+        metrics = build_experiment_metrics(
+            config=self.config,
+            snapshots=snapshots,
+            order_intents=event_log["order_intents"],
+            order_acks=event_log["order_acks"],
+            trade_events=event_log["trades"],
+            risk_events=event_log["rejections"],
+            advisor_history=advisor_history,
+            trace_history=trace_history,
+            final_accounts=final_accounts,
+        )
         result = {
             "experiment": self.config.model_dump(mode="json"),
             "summary": {
@@ -140,12 +168,13 @@ class ExperimentRunner:
                 "news_event_count": len(event_log["news"]),
                 "advisor_card_count": len(advisor_history),
                 "final_agent_values": {
-                    agent_id: exchange.get_account(agent_id).get("portfolio_value", 0.0)
-                    for agent_id in exchange.cash_balances
+                    agent_id: account.get("portfolio_value", 0.0)
+                    for agent_id, account in final_accounts.items()
                 },
                 "transaction_cost_bps": self.config.transaction_cost_bps,
                 "slippage_bps": self.config.slippage_bps,
             },
+            "metrics": metrics,
             "snapshots": snapshots,
             "trade_events": event_log["trades"],
             "risk_events": event_log["rejections"],
@@ -170,16 +199,6 @@ class ExperimentRunner:
             date_start=self.config.data_start,
             date_end=self.config.data_end,
         )
-
-    def _filter_data_feed(self, data_feed: DataFeed) -> None:
-        rows = list(data_feed.rows_data)
-        if self.config.data_start:
-            rows = [row for row in rows if str(row.get("date") or "") >= self.config.data_start]
-        if self.config.data_end:
-            rows = [row for row in rows if str(row.get("date") or "") <= self.config.data_end]
-        data_feed.rows_data = rows
-        data_feed.length = len(rows)
-        data_feed.index = 0
 
     def _register_rule_agents(
         self,
@@ -346,6 +365,29 @@ class ExperimentRunner:
             next_history.append(dict(item))
             seen.add(item_key)
         return next_history[-limit:]
+
+    def _collect_depths(self, exchange: Exchange) -> Dict[str, float]:
+        depths: Dict[str, float] = {}
+        for symbol in self.config.symbols:
+            try:
+                market = exchange.get_market_data(symbol)
+            except Exception:
+                continue
+            depth = 0.0
+            for level in (market.get("bids") or [])[:5]:
+                depth += self._extract_level_quantity(level)
+            for level in (market.get("asks") or [])[:5]:
+                depth += self._extract_level_quantity(level)
+            depths[symbol] = round(depth, 4)
+        return depths
+
+    @staticmethod
+    def _extract_level_quantity(level: Any) -> float:
+        if isinstance(level, (list, tuple)) and len(level) >= 2:
+            return float(level[1] or 0.0)
+        if isinstance(level, dict):
+            return float(level.get("quantity", 0.0) or 0.0)
+        return 0.0
 
     def _write_result(self, result: Dict[str, Any]) -> Path:
         output_path = self.config.resolved_output_path()
