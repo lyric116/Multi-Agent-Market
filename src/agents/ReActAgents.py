@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import json
 import re
+from collections import defaultdict, deque
 from typing import Any, Dict, List, TYPE_CHECKING
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from .ReActAgent import ReActAgent
-from ..environment.event_hub import EV_ORDER_CMD
+from ..environment.event_hub import EV_ORDER_INTENT
 from ..market.models.order import OrderSide, OrderType
 
 if TYPE_CHECKING:
@@ -356,14 +357,16 @@ class RiskAgent:
     """
     风控 Agent（非 LLM 决策，纯规则）
 
-    职责：监听 EV_ORDER_CMD，强制拦截不合规订单。
-    注册到 EventHub，在订单进入撮合前进行检查。
+    职责：作为订单准入层，在订单进入 Exchange 之前执行同步风控。
     """
 
     # 风控规则常量
     MAX_POSITION_PER_SYMBOL = 200
     MAX_ORDER_QUANTITY = 100
     MAX_ORDER_VALUE = 50000.0
+    MAX_PRICE_DEVIATION_RATIO = 0.2
+    MAX_ORDERS_PER_WINDOW = 3
+    ORDER_FREQ_WINDOW = 5
 
     def __init__(
         self,
@@ -382,9 +385,10 @@ class RiskAgent:
         self.step_count = 0
         self.hub = hub
         self.memory: list = []
-        # 注册到 EV_ORDER_CMD 事件
-        self._order_sid = self.hub.on(
-            EV_ORDER_CMD, self._on_order_cmd, name=f"risk_{agent_id}"
+        self._recent_order_ticks = defaultdict(deque)
+        self.exchange.set_risk_policy(self.evaluate_order_intent)
+        self._intent_sid = self.hub.on(
+            EV_ORDER_INTENT, self._on_order_intent, name=f"risk_intent_{agent_id}"
         )
 
     def step(self) -> None:
@@ -405,35 +409,47 @@ class RiskAgent:
             except Exception:
                 pass
 
-    def _on_order_cmd(self, msg: Dict[str, Any]) -> None:
-        """检查订单是否合规，不合规则拦截"""
+    def _on_order_intent(self, msg: Dict[str, Any]) -> None:
+        """记录订单意图，供审计和调试。"""
         payload = msg.get("payload") or {}
-        order_id = payload.get("order_id", "?")
-        agent_id = payload.get("agent_id", "?")
-        symbol = payload.get("symbol", "?")
-        side = payload.get("side", "?")
-        quantity = payload.get("quantity", 0)
-        price = payload.get("price", 0)
-        order_type = payload.get("order_type", "limit")
+        self.log(
+            (
+                f"收到订单意图: {payload.get('agent_id')} "
+                f"{payload.get('side')} {payload.get('quantity')} "
+                f"{payload.get('symbol')}"
+            ),
+            meta={"event": "order_intent", "payload": payload},
+        )
+
+    def evaluate_order_intent(
+        self, order: Any, payload: Dict[str, Any]
+    ) -> str | None:
+        """检查订单是否合规，不合规则返回拒绝原因。"""
+        order_id = payload.get("order_id") or getattr(order, "order_id", "?")
+        agent_id = payload.get("agent_id", getattr(order, "agent_id", "?"))
+        symbol = payload.get("symbol", getattr(order, "symbol", "?"))
+        side = payload.get("side", getattr(getattr(order, "side", None), "value", "?"))
+        quantity = int(payload.get("quantity", getattr(order, "quantity", 0)) or 0)
+        price = payload.get("price", getattr(order, "price", 0))
+        order_type = payload.get(
+            "order_type",
+            getattr(getattr(order, "order_type", None), "value", "limit"),
+        )
 
         # 规则1：单笔数量不超过 100
         if quantity > self.MAX_ORDER_QUANTITY:
-            self._reject(
-                order_id,
-                agent_id,
-                f"数量超限: {quantity} > {self.MAX_ORDER_QUANTITY}",
+            return self._reject(
+                order_id, agent_id, f"数量超限: {quantity} > {self.MAX_ORDER_QUANTITY}"
             )
-            return
 
         # 规则2：单笔金额不超过 50000
-        order_value = quantity * (price or 0)
+        order_value = quantity * float(price or 0)
         if order_value > self.MAX_ORDER_VALUE:
-            self._reject(
+            return self._reject(
                 order_id,
                 agent_id,
                 f"单笔金额超限: {order_value:.2f} > {self.MAX_ORDER_VALUE}",
             )
-            return
 
         # 规则3：空头不允许（卖出必须有持仓）
         if side == "sell":
@@ -441,32 +457,76 @@ class RiskAgent:
                 account = self.exchange.get_account(agent_id)
                 position = account.get("positions", {}).get(symbol, 0)
                 if position < quantity:
-                    self._reject(
+                    return self._reject(
                         order_id,
                         agent_id,
                         f"持仓不足: 持有{position}股，卖出{quantity}股",
                     )
-                    return
             except Exception:
-                pass
+                return self._reject(order_id, agent_id, "持仓检查失败")
 
         # 规则4：多头不允许保证金不足（简化版：检查现金）
         if side == "buy":
             try:
                 account = self.exchange.get_account(agent_id)
                 cash = account.get("cash", 0)
-                cost = quantity * (price or 0)
+                cost = quantity * float(price or 0)
                 if cash < cost:
-                    self._reject(
+                    return self._reject(
                         order_id,
                         agent_id,
                         f"现金不足: 现金{cash:.2f}，需要{cost:.2f}",
                     )
-                    return
             except Exception:
-                pass
+                return self._reject(order_id, agent_id, "现金检查失败")
 
-        # 合规，转发到 Exchange（通过 event payload 让 Exchange 处理）
+        # 规则5：持仓集中度限制
+        try:
+            current_position = self.exchange.position_records.get(agent_id, {}).get(symbol, 0)
+            projected_position = (
+                current_position + quantity if side == "buy" else current_position - quantity
+            )
+            if projected_position > self.MAX_POSITION_PER_SYMBOL:
+                return self._reject(
+                    order_id,
+                    agent_id,
+                    f"持仓超限: {projected_position} > {self.MAX_POSITION_PER_SYMBOL}",
+                )
+        except Exception:
+            return self._reject(order_id, agent_id, "持仓集中度检查失败")
+
+        # 规则6：价格偏离保护
+        if order_type == "limit" and price:
+            market = self.exchange.get_market_data(symbol)
+            reference_price = market.get("mid_price") or market.get("last_price")
+            if reference_price:
+                deviation = abs(float(price) - float(reference_price)) / float(reference_price)
+                if deviation > self.MAX_PRICE_DEVIATION_RATIO:
+                    return self._reject(
+                        order_id,
+                        agent_id,
+                        (
+                            f"价格偏离过大: deviation={deviation:.2%} "
+                            f"> {self.MAX_PRICE_DEVIATION_RATIO:.2%}"
+                        ),
+                    )
+
+        # 规则7：下单频率限制
+        current_tick = int(self.exchange.current_time)
+        recent_ticks = self._recent_order_ticks[agent_id]
+        while recent_ticks and current_tick - recent_ticks[0] > self.ORDER_FREQ_WINDOW:
+            recent_ticks.popleft()
+        if len(recent_ticks) >= self.MAX_ORDERS_PER_WINDOW:
+            return self._reject(
+                order_id,
+                agent_id,
+                (
+                    f"下单频率超限: {len(recent_ticks)} >= "
+                    f"{self.MAX_ORDERS_PER_WINDOW} in {self.ORDER_FREQ_WINDOW} ticks"
+                ),
+            )
+        recent_ticks.append(current_tick)
+
         self.log(
             f"订单放行: {agent_id} {side.upper()} {quantity} {symbol}",
             meta={
@@ -475,23 +535,20 @@ class RiskAgent:
                 "agent_id": agent_id,
             },
         )
+        return None
 
-    def _reject(self, order_id: str, agent_id: str, reason: str) -> None:
-        """发出拒绝事件"""
-        self.hub.emit(
-            "order_reject",
-            {
+    def _reject(self, order_id: str, agent_id: str, reason: str) -> str:
+        """记录拒绝原因，并返回给 Exchange 发拒单事件。"""
+        self.log(
+            f"风控拦截: {agent_id} 订单被拒绝，原因: {reason}",
+            meta={
+                "event": "risk_reject",
                 "order_id": order_id,
                 "agent_id": agent_id,
                 "reason": reason,
-                "step": self.step_count,
             },
-            src=self.agent_id,
         )
-        self.log(
-            f"风控拦截: {agent_id} 订单被拒绝，原因: {reason}",
-            meta={"event": "risk_reject", "reason": reason},
-        )
+        return reason
 
     def _check_all_positions(self) -> None:
         """定期检查所有 Agent 的持仓"""

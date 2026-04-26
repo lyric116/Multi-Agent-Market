@@ -14,7 +14,8 @@ from src.agents.SimpleAgents import MarketMakerAgent, MomentumAgent
 from src.data import DataFeed, DataLoader
 from src.data.NewsGenerator import NewsGenerator
 from src.environment.dispatchers import AuditWriter, Idem, RiskWatcher
-from src.environment.event_hub import EV_AUDIT, EV_ORDER_CMD, EV_NEWS, EV_SNAPSHOT, EventHub
+from src.environment.event_hub import (EV_AUDIT, EV_NEWS, EV_ORDER_INTENT,
+                                       EV_SNAPSHOT, EventHub)
 
 
 def main() -> None:
@@ -42,7 +43,7 @@ def main() -> None:
     risk = RiskWatcher()
 
     sim.on(EV_AUDIT, Idem(audit.write), name="audit_sink")
-    sim.on(EV_ORDER_CMD, Idem(risk.on_order), name="risk_watch")
+    sim.on(EV_ORDER_INTENT, Idem(risk.on_order), name="risk_watch")
 
     def print_snapshot(msg):
         payload = msg.get("payload") or {}

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict, deque
-from typing import Deque, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
 
 from ...config import CONFIG
-from ...environment.event_hub import (EV_ORDER_ACK, EV_ORDER_CMD,
-                                      EV_ORDER_REJECT, EV_TRADE, EventHub)
+from ...environment.event_hub import (EV_ORDER_ACK, EV_ORDER_APPROVED,
+                                      EV_ORDER_CMD, EV_ORDER_EXECUTED,
+                                      EV_ORDER_INTENT, EV_ORDER_REJECT,
+                                      EV_TRADE, EventHub)
 from ...utils.logger import setup_logger
 from .order import Order, OrderSide, OrderStatus, OrderType, Trade
 from .orderbook import OrderBook
@@ -35,6 +37,9 @@ class Exchange:
 
         self.hub = hub or EventHub()
         self._order_sid = ""
+        self._risk_policy: Optional[
+            Callable[[Order, Dict[str, Any]], Optional[str]]
+        ] = None
 
         self._seen: Set[str] = set()
         self._seen_q: Deque[str] = deque()
@@ -42,6 +47,11 @@ class Exchange:
 
     def set_hub(self, hub: EventHub) -> None:
         self.hub = hub
+
+    def set_risk_policy(
+        self, policy: Optional[Callable[[Order, Dict[str, Any]], Optional[str]]]
+    ) -> None:
+        self._risk_policy = policy
 
     def _has(self, key: str) -> bool:
         return bool(key) and key in self._seen
@@ -81,7 +91,18 @@ class Exchange:
             qty = int(payload.get("quantity"))
             raw = payload.get("price")
             px = None if raw is None else float(raw)
+        except Exception as exc:
+            logger.error(f"Order command failed: {exc}", exc_info=True)
+            self._emit_order_reject(
+                cmd_id=cmd_id or None,
+                agent_id=str(payload.get("agent_id") or ""),
+                symbol=str(payload.get("symbol") or ""),
+                reason=str(exc),
+                order_payload=None,
+            )
+            return
 
+        try:
             self.submit_order(
                 agent_id=str(payload.get("agent_id")),
                 symbol=str(payload.get("symbol")),
@@ -96,17 +117,6 @@ class Exchange:
 
         except Exception as exc:
             logger.error(f"Order command failed: {exc}", exc_info=True)
-            self.hub.emit(
-                EV_ORDER_REJECT,
-                {
-                    "cmd_id": cmd_id or None,
-                    "agent_id": payload.get("agent_id"),
-                    "symbol": payload.get("symbol"),
-                    "reason": str(exc),
-                },
-                key=cmd_id or str(payload.get("agent_id") or ""),
-                src="exchange",
-            )
             # ✅ 修复：失败时不标记，允许重试 / Fixed: don't mark on failure
 
     def publish_order_cmd(
@@ -176,10 +186,44 @@ class Exchange:
             price=price,
             timestamp=self.current_time,
         )
+        order_payload = order.to_dict()
+        order_payload["cmd_id"] = cmd_id
+
+        self.hub.emit(
+            EV_ORDER_INTENT,
+            order_payload,
+            key=cmd_id or order.order_id,
+            src=f"agent:{agent_id}",
+        )
+
+        pre_trade_error = self._run_pre_trade_risk_checks(order, order_payload)
+        if pre_trade_error is not None:
+            self._emit_order_reject(
+                cmd_id=cmd_id,
+                agent_id=agent_id,
+                symbol=symbol,
+                reason=pre_trade_error,
+                order_payload=order_payload,
+            )
+            raise ValueError(pre_trade_error)
 
         risk_error = self._risk_check(order)
         if risk_error is not None:
+            self._emit_order_reject(
+                cmd_id=cmd_id,
+                agent_id=agent_id,
+                symbol=symbol,
+                reason=risk_error,
+                order_payload=order_payload,
+            )
             raise ValueError(risk_error)
+
+        self.hub.emit(
+            EV_ORDER_APPROVED,
+            order_payload,
+            key=cmd_id or order.order_id,
+            src="risk",
+        )
 
         self.order_records[order.order_id] = order
         trades = self.order_books[symbol].add_order(order)
@@ -217,11 +261,49 @@ class Exchange:
             key=cmd_id or order.order_id,
             src="exchange",
         )
+        self.hub.emit(
+            EV_ORDER_EXECUTED,
+            order_payload,
+            key=cmd_id or order.order_id,
+            src="exchange",
+        )
 
         if cmd_id:
             self._mark(cmd_id)
 
         return order, trades
+
+    def _run_pre_trade_risk_checks(
+        self, order: Order, payload: Dict[str, Any]
+    ) -> Optional[str]:
+        if self._risk_policy is None:
+            return None
+        return self._risk_policy(order, payload)
+
+    def _emit_order_reject(
+        self,
+        *,
+        cmd_id: Optional[str],
+        agent_id: str,
+        symbol: str,
+        reason: str,
+        order_payload: Optional[Dict[str, Any]],
+    ) -> None:
+        payload: Dict[str, Any] = {
+            "cmd_id": cmd_id,
+            "agent_id": agent_id,
+            "symbol": symbol,
+            "reason": reason,
+        }
+        if order_payload:
+            payload.update(order_payload)
+            payload["reason"] = reason
+        self.hub.emit(
+            EV_ORDER_REJECT,
+            payload,
+            key=cmd_id or payload.get("order_id") or agent_id,
+            src="risk",
+        )
 
     def _risk_check(self, order: Order) -> Optional[str]:
         """风险检查，返回明确拒绝原因；通过时返回 None。"""
