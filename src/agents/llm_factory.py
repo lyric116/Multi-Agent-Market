@@ -14,6 +14,9 @@ ProviderBuilder = Callable[["LLMConfig"], Any]
 
 _PROVIDER_ALIASES = {
     "generic_openai": "openai_compatible",
+    "glm": "openai_compatible",
+    "zhipu": "openai_compatible",
+    "bigmodel": "openai_compatible",
 }
 
 _PROVIDER_DEFAULTS: Dict[str, Dict[str, str]] = {
@@ -41,12 +44,27 @@ _PROVIDER_DEFAULTS: Dict[str, Dict[str, str]] = {
         "model_name": "openai/gpt-4.1-mini",
         "api_key_env": "OPENROUTER_API_KEY",
     },
+    "glm": {
+        "model_name": "glm-4.5-flash",
+        "api_key_env": "GLM_API_KEY",
+    },
+    "zhipu": {
+        "model_name": "glm-4.5-flash",
+        "api_key_env": "ZHIPU_API_KEY",
+    },
+    "bigmodel": {
+        "model_name": "glm-4.5-flash",
+        "api_key_env": "BIGMODEL_API_KEY",
+    },
 }
 
 _OPENAI_STYLE_PROVIDERS = {
     "openai",
     "openai_compatible",
     "deepseek",
+    "glm",
+    "zhipu",
+    "bigmodel",
     "qwen",
     "openrouter",
 }
@@ -73,6 +91,20 @@ def _coerce_int(raw: Optional[str], default: int) -> int:
         return int(raw)
     except (TypeError, ValueError):
         return default
+
+
+def _normalize_openai_base_url(raw: Optional[str]) -> Optional[str]:
+    if raw in (None, ""):
+        return raw
+    normalized = raw.rstrip("/")
+    suffixes = (
+        "/chat/completions",
+        "/v1/chat/completions",
+    )
+    for suffix in suffixes:
+        if normalized.endswith(suffix):
+            return normalized[: -len(suffix)]
+    return normalized
 
 
 @dataclass(slots=True)
@@ -117,7 +149,9 @@ class LLMConfig:
             ),
             api_key=api_key,
             api_key_env=api_key_env,
-            base_url=self.base_url or os.getenv("LLM_BASE_URL"),
+            base_url=_normalize_openai_base_url(
+                self.base_url or os.getenv("LLM_BASE_URL")
+            ),
             extra_kwargs=dict(self.extra_kwargs),
         )
 
