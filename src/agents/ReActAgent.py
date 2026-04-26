@@ -7,10 +7,11 @@ ReAct Agent 基类
 
 from __future__ import annotations
 
+import json
 from abc import abstractmethod
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
 from .BaseAgent import BaseAgent
@@ -42,6 +43,7 @@ class ReActAgent(BaseAgent):
         model_name: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: int = 512,
+        max_tool_calls: int = 3,
         llm: Optional[Any] = None,
         llm_config: Optional[LLMConfig] = None,
     ):
@@ -58,6 +60,7 @@ class ReActAgent(BaseAgent):
             model_name: 模型名；不传时按 provider 默认值或环境变量解析
             temperature: 采样温度
             max_tokens: 最大生成 token 数
+            max_tool_calls: 单轮 ReAct 最多执行的工具调用次数
             llm: 可直接注入的 LangChain chat model
             llm_config: 通用 LLM 配置
         """
@@ -66,7 +69,11 @@ class ReActAgent(BaseAgent):
         self.model_name = model_name
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.max_tool_calls = max_tool_calls
         self.tools = tools
+        self._tool_registry = {
+            tool.name: tool for tool in tools if getattr(tool, "name", None)
+        }
 
         # 初始化 LLM
         self.llm_config = (
@@ -88,6 +95,9 @@ class ReActAgent(BaseAgent):
 
         # Agent 自己的观察缓存
         self._last_observation: Dict[str, Any] = {}
+        self._last_messages: List[Any] = []
+        self._last_llm_response: Optional[Any] = None
+        self._last_trace: Dict[str, Any] = {}
 
     @abstractmethod
     def observe(self) -> Dict[str, Any]:
@@ -119,9 +129,13 @@ class ReActAgent(BaseAgent):
 
         try:
             response = self.llm_with_tools.invoke(messages)
+            self._last_messages = list(messages)
+            self._last_llm_response = response
             return response.content or ""
         except Exception as e:
             self.log(f"LLM 调用失败: {e}", meta={"event": "llm_error"})
+            self._last_messages = list(messages)
+            self._last_llm_response = None
             return f"LLM error: {e}"
 
     def act(self, thought: str) -> None:
@@ -134,10 +148,175 @@ class ReActAgent(BaseAgent):
         Args:
             thought: LLM 输出文本
         """
-        # 部分 LangChain chat model 会将 tool_calls 挂在响应对象上
-        # 这里需要重新调用一次 llm_with_tools 并处理 tool_calls
-        # 为了简化，默认不执行 tool，将推理结果记录到记忆
-        pass
+        response = self._last_llm_response
+        trace: Dict[str, Any] = {
+            "step": self.step_count,
+            "agent_id": self.agent_id,
+            "provider": self.model_provider,
+            "model_name": self.model_name,
+            "observation": self._last_observation,
+            "initial_thought": thought,
+            "tool_calls": [],
+            "tool_results": [],
+            "errors": [],
+            "final_response": thought,
+        }
+
+        if response is None:
+            trace["errors"].append("missing_llm_response")
+            self._record_trace(trace)
+            return
+
+        messages = list(self._last_messages)
+        current_response = response
+        executed_calls = 0
+
+        while True:
+            tool_calls = self._extract_tool_calls(current_response)
+            if not tool_calls:
+                trace["final_response"] = current_response.content or thought
+                trace["final_action"] = "respond"
+                self._last_llm_response = current_response
+                self._last_messages = list(messages)
+                self._record_trace(trace)
+                return
+
+            messages.append(current_response)
+            for tool_call in tool_calls:
+                if executed_calls >= self.max_tool_calls:
+                    trace["errors"].append("max_tool_calls_exceeded")
+                    trace["final_action"] = "tool_call_limit_reached"
+                    self._last_llm_response = current_response
+                    self._last_messages = list(messages)
+                    self._record_trace(trace)
+                    return
+
+                trace["tool_calls"].append(tool_call)
+                result = self._execute_tool_call(tool_call)
+                trace["tool_results"].append(result)
+                messages.append(self._build_tool_message(tool_call, result))
+                executed_calls += 1
+
+            try:
+                current_response = self.llm_with_tools.invoke(messages)
+            except Exception as exc:
+                trace["errors"].append(f"llm_followup_error:{exc}")
+                trace["final_action"] = "tool_call_followup_failed"
+                self._last_llm_response = None
+                self._last_messages = list(messages)
+                self._record_trace(trace)
+                return
+
+    def _extract_tool_calls(self, response: Any) -> List[Dict[str, Any]]:
+        """统一解析不同 provider 返回的 tool_calls 格式。"""
+        if response is None:
+            return []
+
+        raw_tool_calls = getattr(response, "tool_calls", None)
+        if raw_tool_calls is None and hasattr(response, "additional_kwargs"):
+            raw_tool_calls = (response.additional_kwargs or {}).get("tool_calls")
+        if not raw_tool_calls:
+            return []
+
+        normalized_calls: List[Dict[str, Any]] = []
+        for index, tool_call in enumerate(raw_tool_calls, start=1):
+            function_payload = tool_call.get("function", {}) if isinstance(tool_call, dict) else {}
+            name = (
+                tool_call.get("name")
+                if isinstance(tool_call, dict)
+                else None
+            ) or function_payload.get("name")
+            call_id = (
+                tool_call.get("id")
+                if isinstance(tool_call, dict)
+                else None
+            ) or f"tool_call_{index}"
+            args: Any = {}
+            if isinstance(tool_call, dict):
+                args = tool_call.get("args")
+                if args is None:
+                    args = tool_call.get("arguments")
+                if args is None:
+                    args = function_payload.get("arguments", {})
+
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = {"raw_arguments": args}
+            if args is None:
+                args = {}
+            if not isinstance(args, dict):
+                args = {"value": args}
+
+            normalized_calls.append(
+                {
+                    "id": call_id,
+                    "name": name or "",
+                    "args": args,
+                }
+            )
+
+        return normalized_calls
+
+    def _execute_tool_call(self, tool_call: Dict[str, Any]) -> Dict[str, Any]:
+        """执行一次工具调用，并统一包装结果。"""
+        tool_name = tool_call.get("name", "")
+        tool_args = tool_call.get("args", {})
+        tool = self._tool_registry.get(tool_name)
+
+        if tool is None:
+            return {
+                "success": False,
+                "tool_call_id": tool_call.get("id"),
+                "tool_name": tool_name,
+                "args": tool_args,
+                "error": "unknown tool",
+            }
+
+        try:
+            if hasattr(tool, "invoke"):
+                try:
+                    result = tool.invoke(tool_args)
+                except TypeError:
+                    result = tool._run(**tool_args)
+            else:
+                result = tool._run(**tool_args)
+            return {
+                "success": True,
+                "tool_call_id": tool_call.get("id"),
+                "tool_name": tool_name,
+                "args": tool_args,
+                "result": result,
+            }
+        except Exception as exc:
+            return {
+                "success": False,
+                "tool_call_id": tool_call.get("id"),
+                "tool_name": tool_name,
+                "args": tool_args,
+                "error": str(exc),
+            }
+
+    def _build_tool_message(
+        self, tool_call: Dict[str, Any], result: Dict[str, Any]
+    ) -> ToolMessage:
+        """将工具结果包装回 LangChain tool message。"""
+        return ToolMessage(
+            content=json.dumps(result, ensure_ascii=False, default=str),
+            tool_call_id=tool_call.get("id"),
+            name=tool_call.get("name"),
+        )
+
+    def _record_trace(self, trace: Dict[str, Any]) -> None:
+        self._last_trace = trace
+        self.log(
+            "ReAct trace recorded",
+            meta={"event": "react_trace", "trace": trace},
+        )
+
+    def get_last_trace(self) -> Dict[str, Any]:
+        return dict(self._last_trace)
 
     def step(self) -> None:
         """执行一步 ReAct 循环"""

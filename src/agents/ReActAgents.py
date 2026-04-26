@@ -190,6 +190,10 @@ class StrategyAgent(ReActAgent):
 
     def act(self, thought: str) -> None:
         """解析 LLM 输出，调用 submit_order"""
+        if self._extract_tool_calls(getattr(self, "_last_llm_response", None)):
+            super().act(thought)
+            return
+
         if not thought:
             self.log(
                 "策略决策为空，跳过下单",

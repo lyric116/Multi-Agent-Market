@@ -83,6 +83,12 @@ def install() -> None:
         class SystemMessage(_Message):
             pass
 
+        class ToolMessage(_Message):
+            def __init__(self, content=None, tool_call_id=None, name=None, **kwargs):
+                super().__init__(content=content, **kwargs)
+                self.tool_call_id = tool_call_id
+                self.name = name
+
         class BaseTool:
             def __init__(self, **kwargs):
                 for key, value in kwargs.items():
@@ -90,6 +96,7 @@ def install() -> None:
 
         messages_module.HumanMessage = HumanMessage
         messages_module.SystemMessage = SystemMessage
+        messages_module.ToolMessage = ToolMessage
         tools_module.BaseTool = BaseTool
         langchain_core.messages = messages_module
         langchain_core.tools = tools_module
