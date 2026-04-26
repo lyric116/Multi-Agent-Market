@@ -10,6 +10,8 @@ class RuntimeImportBoundaryTests(unittest.TestCase):
         for name in [
             "duckdb",
             "src",
+            "src.data",
+            "src.data.pipeline",
             "src.agents",
             "src.agents.llm_factory",
         ]:

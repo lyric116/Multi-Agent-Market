@@ -1,10 +1,40 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import ConnectionStatus from './components/ConnectionStatus'
 import ControlButtons from './components/ControlButtons'
 import PriceChart from './components/PriceChart'
 import TradeHistoryPanel from './components/TradeHistoryPanel'
 import AgentPnLPanel from './components/AgentPnLPanel'
+import AgentTracePanel from './components/AgentTracePanel'
 import './App.css'
+
+export interface LLMStatus {
+  requested: boolean
+  configured: boolean
+  enabled: boolean
+  provider: string
+  model_name: string | null
+  reason: string | null
+}
+
+export interface AgentTrace {
+  tick: number
+  trace_step?: number
+  agent_id: string
+  agent_type: string
+  provider?: string | null
+  model_name?: string | null
+  initial_thought?: string | null
+  final_action?: string | null
+  final_response?: string | null
+  errors: string[]
+  tool_calls: Array<Record<string, unknown>>
+  tool_results: Array<Record<string, unknown>>
+  observation: Record<string, unknown>
+  parsed_action?: Record<string, unknown> | null
+  order_id?: string | null
+  num_trades?: number | null
+  trace: Record<string, unknown>
+}
 
 export interface TickData {
   type: string
@@ -25,21 +55,104 @@ export interface TickData {
     step: number
     change_pct: number
   }>
+  agent_traces: AgentTrace[]
+  llm_status: LLMStatus
+}
+
+interface StatusPayload extends TickData {
+  active: boolean
+  paused: boolean
+}
+
+interface StartConfig {
+  symbols: string[]
+  steps: number
+  initial_cash: number
+  enable_llm_agents: boolean
+  enable_news_agent: boolean
+  enable_risk_agent: boolean
+  enable_evaluator_agent: boolean
+  llm_allow_live_trading: boolean
+  llm_max_tool_calls: number
 }
 
 const WS_URL = `ws://${window.location.hostname}:8000/ws/sim`
 const API_BASE = `http://${window.location.hostname}:8000`
+const DEFAULT_LLM_STATUS: LLMStatus = {
+  requested: false,
+  configured: false,
+  enabled: false,
+  provider: '',
+  model_name: null,
+  reason: null,
+}
+const DEFAULT_CONFIG: StartConfig = {
+  symbols: ['AAPL', 'TSLA', 'SPY'],
+  steps: 200,
+  initial_cash: 100000,
+  enable_llm_agents: false,
+  enable_news_agent: true,
+  enable_risk_agent: false,
+  enable_evaluator_agent: false,
+  llm_allow_live_trading: false,
+  llm_max_tool_calls: 3,
+}
 
 function App() {
   const [wsConnected, setWsConnected] = useState(false)
   const [simActive, setSimActive] = useState(false)
   const [simPaused, setSimPaused] = useState(false)
   const [tick, setTick] = useState<TickData | null>(null)
-  const [priceHistory, setPriceHistory] = useState<Record<string, Array<{x: number, y: number}>>>({})
+  const [config, setConfig] = useState<StartConfig>(DEFAULT_CONFIG)
+  const [priceHistory, setPriceHistory] = useState<Record<string, Array<{ x: number; y: number }>>>({})
   const [trades, setTrades] = useState<TickData['trades']>([])
   const [agentValues, setAgentValues] = useState<Record<string, number>>({})
   const [news, setNews] = useState<TickData['news']>([])
+  const [agentTraces, setAgentTraces] = useState<AgentTrace[]>([])
+  const [llmStatus, setLlmStatus] = useState<LLMStatus>(DEFAULT_LLM_STATUS)
   const wsRef = useRef<WebSocket | null>(null)
+
+  const applyTickData = useCallback((data: TickData) => {
+    setTick(data)
+    setPriceHistory((prev) => {
+      const next = { ...prev }
+      for (const [sym, price] of Object.entries(data.prices)) {
+        if (!next[sym]) next[sym] = []
+        next[sym] = [...next[sym], { x: data.step, y: price }]
+      }
+      return next
+    })
+    setTrades(data.trades)
+    setAgentValues(data.agent_values)
+    setNews(data.news)
+    setAgentTraces(data.agent_traces ?? [])
+    setLlmStatus(data.llm_status ?? DEFAULT_LLM_STATUS)
+    setSimActive(data.type === 'tick')
+  }, [])
+
+  const syncStatus = useCallback(async () => {
+    const response = await fetch(`${API_BASE}/api/status`)
+    if (!response.ok) return
+    const data: StatusPayload = await response.json()
+    setSimActive(data.active)
+    setSimPaused(data.paused)
+    setTrades(data.trades)
+    setAgentValues(data.agent_values)
+    setNews(data.news)
+    setAgentTraces(data.agent_traces ?? [])
+    setLlmStatus(data.llm_status ?? DEFAULT_LLM_STATUS)
+    setTick({
+      type: data.type,
+      step: data.step,
+      prices: data.prices,
+      spreads: data.spreads,
+      trades: data.trades,
+      agent_values: data.agent_values,
+      news: data.news,
+      agent_traces: data.agent_traces ?? [],
+      llm_status: data.llm_status ?? DEFAULT_LLM_STATUS,
+    })
+  }, [])
 
   const connectWS = useCallback(() => {
     const ws = new WebSocket(WS_URL)
@@ -51,45 +164,44 @@ function App() {
 
     ws.onmessage = (event) => {
       if (event.data === 'pong') return
-      const data: TickData = JSON.parse(event.data)
+      const data = JSON.parse(event.data) as TickData | { type: string; llm_status?: LLMStatus }
       if (data.type === 'done') {
         setSimActive(false)
+        if (data.llm_status) setLlmStatus(data.llm_status)
         return
       }
-      setTick(data)
-
-      // 追加价格历史
-      setPriceHistory(prev => {
-        const next = { ...prev }
-        for (const [sym, price] of Object.entries(data.prices)) {
-          if (!next[sym]) next[sym] = []
-          next[sym] = [...next[sym], { x: data.step, y: price }]
-        }
-        return next
-      })
-
-      setTrades(data.trades)
-      setAgentValues(data.agent_values)
-      setNews(data.news)
-      setSimActive(data.type === 'tick')
+      if (data.type === 'error') {
+        setSimActive(false)
+        if (data.llm_status) setLlmStatus(data.llm_status)
+        return
+      }
+      applyTickData(data as TickData)
     }
-  }, [])
+  }, [applyTickData])
 
   useEffect(() => {
     connectWS()
+    void syncStatus()
     return () => wsRef.current?.close()
-  }, [connectWS])
+  }, [connectWS, syncStatus])
+
+  const updateConfig = <K extends keyof StartConfig>(key: K, value: StartConfig[K]) => {
+    setConfig((prev) => ({ ...prev, [key]: value }))
+  }
 
   const handleStart = async () => {
     setPriceHistory({})
     setTrades([])
     setAgentValues({})
     setNews([])
-    await fetch(`${API_BASE}/api/start`, {
+    setAgentTraces([])
+    const response = await fetch(`${API_BASE}/api/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ symbols: ['AAPL', 'TSLA', 'SPY'], steps: 200, initial_cash: 100000 }),
+      body: JSON.stringify(config),
     })
+    const payload = await response.json()
+    setLlmStatus(payload.llm_status ?? DEFAULT_LLM_STATUS)
     setSimActive(true)
     setSimPaused(false)
   }
@@ -106,7 +218,6 @@ function App() {
 
   return (
     <div className="app">
-      {/* Header */}
       <header className="dashboard-header">
         <div className="header-left">
           <h1 className="logo">NEXUS EXCHANGE</h1>
@@ -124,20 +235,115 @@ function App() {
         </div>
       </header>
 
-      {/* News Ticker */}
+      <section className="control-deck">
+        <div className="panel config-panel">
+          <div className="panel-header">
+            <span className="panel-title">运行配置</span>
+            <span className={`llm-state ${llmStatus.enabled ? 'ready' : llmStatus.requested ? 'warn' : 'idle'}`}>
+              {llmStatus.enabled ? 'LLM 已注册' : llmStatus.requested ? 'LLM 待确认' : '规则模式'}
+            </span>
+          </div>
+          <div className="config-grid">
+            <label className="config-field">
+              <span>Steps</span>
+              <input
+                type="number"
+                min={1}
+                value={config.steps}
+                onChange={(event) => updateConfig('steps', Number(event.target.value))}
+              />
+            </label>
+            <label className="config-field">
+              <span>Initial Cash</span>
+              <input
+                type="number"
+                min={1000}
+                step={1000}
+                value={config.initial_cash}
+                onChange={(event) => updateConfig('initial_cash', Number(event.target.value))}
+              />
+            </label>
+            <label className="config-field">
+              <span>Max Tool Calls</span>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={config.llm_max_tool_calls}
+                onChange={(event) => updateConfig('llm_max_tool_calls', Number(event.target.value))}
+              />
+            </label>
+            <div className="config-symbols">
+              <span>Symbols</span>
+              <div className="symbol-chip-row">
+                {config.symbols.map((symbol) => (
+                  <span key={symbol} className="symbol-chip">{symbol}</span>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="toggle-grid">
+            <label className="config-toggle">
+              <input
+                type="checkbox"
+                checked={config.enable_llm_agents}
+                onChange={(event) => updateConfig('enable_llm_agents', event.target.checked)}
+              />
+              <span>启用 StrategyAgent</span>
+            </label>
+            <label className="config-toggle">
+              <input
+                type="checkbox"
+                checked={config.enable_news_agent}
+                onChange={(event) => updateConfig('enable_news_agent', event.target.checked)}
+              />
+              <span>启用 NewsAgent</span>
+            </label>
+            <label className="config-toggle">
+              <input
+                type="checkbox"
+                checked={config.enable_evaluator_agent}
+                onChange={(event) => updateConfig('enable_evaluator_agent', event.target.checked)}
+              />
+              <span>启用 EvaluatorAgent</span>
+            </label>
+            <label className="config-toggle">
+              <input
+                type="checkbox"
+                checked={config.enable_risk_agent}
+                onChange={(event) => updateConfig('enable_risk_agent', event.target.checked)}
+              />
+              <span>启用 RiskAgent</span>
+            </label>
+            <label className="config-toggle">
+              <input
+                type="checkbox"
+                checked={config.llm_allow_live_trading}
+                onChange={(event) => updateConfig('llm_allow_live_trading', event.target.checked)}
+              />
+              <span>允许真实下单</span>
+            </label>
+          </div>
+          <div className="llm-meta">
+            <span>Provider: {llmStatus.provider || 'n/a'}</span>
+            <span>Model: {llmStatus.model_name || 'n/a'}</span>
+            <span>Configured: {llmStatus.configured ? 'yes' : 'no'}</span>
+            {llmStatus.reason && <span className="llm-reason">状态: {llmStatus.reason}</span>}
+          </div>
+        </div>
+      </section>
+
       {news.length > 0 && (
         <div className="news-ticker">
-          {news.map((n, i) => (
-            <span key={i} className={`news-item ${n.change_pct >= 0 ? 'up' : 'down'}`}>
-              [{n.symbol}] {n.news}
+          {news.map((item, index) => (
+            <span key={index} className={`news-item ${item.change_pct >= 0 ? 'up' : 'down'}`}>
+              [{item.symbol}] {item.news}
             </span>
           ))}
         </div>
       )}
 
-      {/* Main Grid */}
       <main className="dashboard-grid">
-        {/* 价格图表 - 跨两列 */}
         <div className="panel price-panel">
           <div className="panel-header">
             <span className="panel-title">价格走势</span>
@@ -146,7 +352,6 @@ function App() {
           <PriceChart data={priceHistory} />
         </div>
 
-        {/* 成交记录 */}
         <div className="panel trades-panel">
           <div className="panel-header">
             <span className="panel-title">成交记录</span>
@@ -155,12 +360,19 @@ function App() {
           <TradeHistoryPanel trades={trades} />
         </div>
 
-        {/* Agent PnL */}
         <div className="panel pnl-panel">
           <div className="panel-header">
             <span className="panel-title">Agent 权益</span>
           </div>
           <AgentPnLPanel values={agentValues} />
+        </div>
+
+        <div className="panel trace-panel">
+          <div className="panel-header">
+            <span className="panel-title">Agent Trace</span>
+            <span className="panel-badge">{agentTraces.length}</span>
+          </div>
+          <AgentTracePanel traces={agentTraces} llmStatus={llmStatus} />
         </div>
       </main>
     </div>

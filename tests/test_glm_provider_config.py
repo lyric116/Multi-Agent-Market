@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
+import types
 import unittest
 from pathlib import Path
 
@@ -38,6 +39,45 @@ class GlmProviderConfigTests(unittest.TestCase):
                 os.environ.pop("LLM_BASE_URL", None)
             else:
                 os.environ["LLM_BASE_URL"] = original
+
+    def test_openai_chat_builder_applies_timeout_and_retry_defaults(self) -> None:
+        module = load_llm_factory()
+
+        class FakeChatOpenAI:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_langchain_openai = types.ModuleType("langchain_openai")
+        fake_langchain_openai.ChatOpenAI = FakeChatOpenAI
+
+        original_timeout = os.environ.get("LLM_REQUEST_TIMEOUT")
+        original_retries = os.environ.get("LLM_MAX_RETRIES")
+        try:
+            os.environ["LLM_REQUEST_TIMEOUT"] = "12"
+            os.environ["LLM_MAX_RETRIES"] = "2"
+            with unittest.mock.patch.dict(
+                sys.modules, {"langchain_openai": fake_langchain_openai}
+            ):
+                model = module._build_openai_chat(
+                    module.LLMConfig(
+                        provider="openai_compatible",
+                        model_name="glm-4.7-flash",
+                        api_key="test-key",
+                        base_url="https://example.com/v1",
+                    )
+                )
+
+            self.assertEqual(model.kwargs["timeout"], 12.0)
+            self.assertEqual(model.kwargs["max_retries"], 2)
+        finally:
+            if original_timeout is None:
+                os.environ.pop("LLM_REQUEST_TIMEOUT", None)
+            else:
+                os.environ["LLM_REQUEST_TIMEOUT"] = original_timeout
+            if original_retries is None:
+                os.environ.pop("LLM_MAX_RETRIES", None)
+            else:
+                os.environ["LLM_MAX_RETRIES"] = original_retries
 
 
 if __name__ == "__main__":

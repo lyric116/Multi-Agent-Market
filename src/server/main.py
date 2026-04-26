@@ -6,7 +6,9 @@ FastAPI 后端 — 仿真 WebSocket 实时推送
 或（安装后）：
     uvicorn src.server.main:app --reload --port 8000
 """
+
 from __future__ import annotations
+
 import asyncio
 import threading
 import time
@@ -14,9 +16,18 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from .runtime_helpers import (
+    LLMStartConfig,
+    apply_trace_runtime_status,
+    build_llm_status,
+    build_tick_payload,
+    extract_agent_traces,
+    filter_live_trading_tools,
+)
 
 # 加载 .env（从 src/server/.env 向上两级找到项目根）
 _server_dir = Path(__file__).resolve().parent
@@ -25,11 +36,94 @@ _env_file = _project_root / ".env"
 load_dotenv(_env_file, override=True)
 
 
+def _default_llm_status() -> Dict[str, Any]:
+    return build_llm_status(
+        requested=False,
+        configured=False,
+        enabled=False,
+        provider="",
+        model_name=None,
+        reason=None,
+    )
+
+
+def _collect_recent_news(news_generator: Any, symbols: List[str]) -> List[Dict[str, Any]]:
+    news_items: List[Dict[str, Any]] = []
+    if not getattr(news_generator, "news_history", None):
+        return news_items
+
+    last_news = (
+        news_generator.news_history[-len(symbols):]
+        if len(news_generator.news_history) >= len(symbols)
+        else news_generator.news_history[-1:]
+    )
+    for news in last_news:
+        news_items.append(
+            {
+                "symbol": news.get("symbol", ""),
+                "news": news.get("news", ""),
+                "step": news.get("step", 0),
+                "change_pct": news.get("change_pct", 0.0),
+            }
+        )
+    return news_items
+
+
+def _append_trace_history(
+    trace_history: List[Dict[str, Any]],
+    current_traces: List[Dict[str, Any]],
+    *,
+    limit: int = 60,
+) -> List[Dict[str, Any]]:
+    history = list(trace_history)
+    seen = {
+        (
+            item.get("agent_id"),
+            item.get("trace_step"),
+            item.get("final_action"),
+            item.get("final_response"),
+        )
+        for item in history
+    }
+    for trace in current_traces:
+        key = (
+            trace.get("agent_id"),
+            trace.get("trace_step"),
+            trace.get("final_action"),
+            trace.get("final_response"),
+        )
+        if key in seen:
+            continue
+        history.append(trace)
+        seen.add(key)
+    return history[-limit:]
+
+
+def _state_payload() -> Dict[str, Any]:
+    return {
+        "type": "tick",
+        "step": state.step,
+        "prices": state.prices,
+        "spreads": state.spreads,
+        "trades": state.trades[-20:],
+        "agent_values": state.agent_values,
+        "news": state.news,
+        "agent_traces": state.agent_traces,
+        "llm_status": state.llm_status,
+    }
+
+
 # ---------- Pydantic Models ----------
 class StartRequest(BaseModel):
-    symbols: List[str] = ["AAPL", "TSLA", "SPY"]
-    steps: int = 1000
-    initial_cash: float = 100000.0
+    symbols: List[str] = Field(default_factory=lambda: ["AAPL", "TSLA", "SPY"])
+    steps: int = Field(default=1000, ge=1)
+    initial_cash: float = Field(default=100000.0, gt=0)
+    enable_llm_agents: bool = False
+    enable_news_agent: bool = True
+    enable_risk_agent: bool = False
+    enable_evaluator_agent: bool = False
+    llm_allow_live_trading: bool = True
+    llm_max_tool_calls: int = Field(default=3, ge=1, le=10)
 
 
 # ---------- FastAPI App ----------
@@ -55,6 +149,8 @@ class SimState:
         self.trades: List[Dict[str, Any]] = []
         self.agent_values: Dict[str, float] = {}
         self.news: List[Dict[str, Any]] = []
+        self.agent_traces: List[Dict[str, Any]] = []
+        self.llm_status: Dict[str, Any] = _default_llm_status()
         self._lock = threading.Lock()
 
     def reset(self):
@@ -67,6 +163,8 @@ class SimState:
             self.trades = []
             self.agent_values = {}
             self.news = []
+            self.agent_traces = []
+            self.llm_status = _default_llm_status()
 
 
 state = SimState()
@@ -97,144 +195,281 @@ manager = ConnectionManager()
 
 
 # ---------- 仿真线程 ----------
-def run_simulation(symbols: List[str], steps: int, initial_cash: float):
+def run_simulation(
+    symbols: List[str],
+    steps: int,
+    initial_cash: float,
+    start_config: LLMStartConfig,
+    initial_llm_status: Dict[str, Any],
+):
     """
     在独立线程中运行仿真，完成后通知主线程。
-    运行在项目根目录时直接导入 src 模块。
     """
-    # 内部导入避免循环依赖
     from src import Exchange, Simulation
+    from src.agents.ReActAgents import EvaluatorAgent, NewsAgent, RiskAgent, StrategyAgent
+    from src.agents.SimpleAgents import MarketMakerAgent, MomentumAgent
+    from src.agents.llm_factory import LLMConfig
+    from src.agents.tool.create_tools import create_all_tools
     from src.data import DataFeed, DataLoader
     from src.data.NewsGenerator import NewsGenerator
-    from src.environment.event_hub import EventHub, EV_TRADE
+    from src.environment.event_hub import EV_TRADE, EventHub
 
-    hub = EventHub()
-    exchange = Exchange(initial_cash=initial_cash, hub=hub)
-    news_gen = NewsGenerator(hub=hub, symbols=symbols)
+    llm_status = dict(initial_llm_status)
+    trace_history: List[Dict[str, Any]] = []
 
-    sim = Simulation(
-        exchange=exchange,
-        symbols=symbols,
-        initial_cash=initial_cash,
-        hub=hub,
-        async_mode=False,
-        news_generator=news_gen,
-    )
+    try:
+        hub = EventHub()
+        exchange = Exchange(initial_cash=initial_cash, hub=hub)
+        news_gen = NewsGenerator(hub=hub, symbols=symbols)
 
-    loader = DataLoader()
-    sim.data_feed = DataFeed(exchange, symbols, loader)
+        sim = Simulation(
+            exchange=exchange,
+            symbols=symbols,
+            initial_cash=initial_cash,
+            hub=hub,
+            async_mode=False,
+            news_generator=news_gen,
+        )
 
-    # 订阅成交事件
-    recent_trades: List[Dict] = []
+        loader = DataLoader()
+        sim.data_feed = DataFeed(exchange, symbols, loader)
 
-    def on_trade(msg):
-        payload = msg.get("payload") or {}
-        recent_trades.append({
-            "symbol": payload.get("symbol", ""),
-            "side": payload.get("side", ""),
-            "price": payload.get("price", 0),
-            "quantity": payload.get("quantity", 0),
-            "step": state.step,
-        })
-        if len(recent_trades) > 20:
-            recent_trades.pop(0)
+        recent_trades: List[Dict[str, Any]] = []
+        trace_agents: List[Any] = []
+        background_agents: List[Any] = []
 
-    hub.on(EV_TRADE, on_trade)
-
-    # 注册 Agent
-    from src.agents.SimpleAgents import MarketMakerAgent, MomentumAgent
-
-    mm = MarketMakerAgent(
-        agent_id="mm-1",
-        exchange=exchange,
-        symbols=symbols,
-        spread_bps=20.0,
-        order_size=5,
-        target_position=50,
-    )
-    sim.register_agent(mm, agentId="mm-1")
-    for sym in symbols:
-        exchange.position_records["mm-1"][sym] = 50
-
-    mom = MomentumAgent(
-        agent_id="mom-1",
-        exchange=exchange,
-        symbols=symbols,
-        lookback_period=5,
-        momentum_threshold=0.01,
-        order_size=10,
-    )
-    sim.register_agent(mom, agentId="mom-1")
-    for sym in symbols:
-        exchange.position_records["mom-1"][sym] = 30
-
-    for i in range(steps):
-        while state.paused:
-            time.sleep(0.1)
-
-        st = sim.step()
-
-        prices = st.get("prices", {})
-        spreads = st.get("spreads", {})
-        agent_vals = st.get("agent_values", {})
-
-        news_items = []
-        if news_gen.news_history:
-            last_news = (
-                news_gen.news_history[-len(symbols):]
-                if len(news_gen.news_history) >= len(symbols)
-                else news_gen.news_history[-1:]
+        def on_trade(msg):
+            payload = msg.get("payload") or {}
+            recent_trades.append(
+                {
+                    "symbol": payload.get("symbol", ""),
+                    "side": payload.get("side", ""),
+                    "price": payload.get("price", 0),
+                    "quantity": payload.get("quantity", 0),
+                    "step": state.step,
+                }
             )
-            for n in last_news:
-                news_items.append({
-                    "symbol": n.get("symbol", ""),
-                    "news": n.get("news", ""),
-                    "step": n.get("step", 0),
-                    "change_pct": n.get("change_pct", 0.0),
-                })
+            if len(recent_trades) > 20:
+                recent_trades.pop(0)
 
-        tick = {
-            "type": "tick",
-            "step": i + 1,
-            "prices": prices,
-            "spreads": spreads,
-            "trades": list(recent_trades[-20:]),
-            "agent_values": agent_vals,
-            "news": news_items,
-        }
+        hub.on(EV_TRADE, on_trade)
 
+        mm = MarketMakerAgent(
+            agent_id="mm-1",
+            exchange=exchange,
+            symbols=symbols,
+            spread_bps=20.0,
+            order_size=5,
+            target_position=50,
+        )
+        sim.register_agent(mm, agentId="mm-1")
+        for symbol in symbols:
+            exchange.position_records["mm-1"][symbol] = 50
+
+        mom = MomentumAgent(
+            agent_id="mom-1",
+            exchange=exchange,
+            symbols=symbols,
+            lookback_period=5,
+            momentum_threshold=0.01,
+            order_size=10,
+        )
+        sim.register_agent(mom, agentId="mom-1")
+        for symbol in symbols:
+            exchange.position_records["mom-1"][symbol] = 30
+
+        if start_config.enable_risk_agent:
+            risk_agent = RiskAgent(
+                agent_id="risk-agent-1",
+                exchange=exchange,
+                symbols=symbols,
+                tools=[],
+                hub=hub,
+            )
+            background_agents.append(risk_agent)
+            trace_agents.append(risk_agent)
+
+        if start_config.enable_llm_agents:
+            llm_config = LLMConfig.from_env()
+            try:
+                strategy_tools = filter_live_trading_tools(
+                    create_all_tools(
+                        exchange=exchange,
+                        news_generator=news_gen,
+                        memory_store=None,
+                        agent_id="strategy-agent-1",
+                    ),
+                    allow_live_trading=start_config.llm_allow_live_trading,
+                )
+                strategy_agent = StrategyAgent(
+                    agent_id="strategy-agent-1",
+                    exchange=exchange,
+                    symbols=symbols,
+                    tools=strategy_tools,
+                    llm_config=llm_config,
+                    max_tool_calls=start_config.llm_max_tool_calls,
+                    allow_live_trading=start_config.llm_allow_live_trading,
+                )
+                sim.register_agent(strategy_agent, agentId="strategy-agent-1")
+                trace_agents.append(strategy_agent)
+
+                if start_config.enable_news_agent:
+                    news_agent = NewsAgent(
+                        agent_id="news-agent-1",
+                        exchange=exchange,
+                        symbols=symbols,
+                        tools=create_all_tools(
+                            exchange=exchange,
+                            news_generator=news_gen,
+                            memory_store=None,
+                            agent_id="news-agent-1",
+                        ),
+                        news_generator=news_gen,
+                        llm_config=llm_config,
+                        max_tool_calls=start_config.llm_max_tool_calls,
+                    )
+                    sim.register_agent(news_agent, agentId="news-agent-1")
+                    trace_agents.append(news_agent)
+
+                if start_config.enable_evaluator_agent:
+                    evaluator_agent = EvaluatorAgent(
+                        agent_id="evaluator-agent-1",
+                        exchange=exchange,
+                        symbols=symbols,
+                        tools=create_all_tools(
+                            exchange=exchange,
+                            news_generator=news_gen,
+                            memory_store=None,
+                            agent_id="evaluator-agent-1",
+                        ),
+                        llm_config=llm_config,
+                        max_tool_calls=start_config.llm_max_tool_calls,
+                    )
+                    sim.register_agent(evaluator_agent, agentId="evaluator-agent-1")
+                    trace_agents.append(evaluator_agent)
+
+                llm_status = build_llm_status(
+                    requested=True,
+                    configured=True,
+                    enabled=True,
+                    provider=llm_config.provider,
+                    model_name=llm_config.model_name,
+                    reason=None,
+                )
+            except Exception as exc:
+                llm_status["enabled"] = False
+                llm_status["reason"] = f"llm_bootstrap_error:{exc}"
+
+        for i in range(steps):
+            while state.paused:
+                time.sleep(0.1)
+
+            st = sim.step()
+            for agent in background_agents:
+                agent.step()
+
+            prices = st.get("prices", {})
+            spreads = st.get("spreads", {})
+            agent_values = st.get("agent_values", {})
+            news_items = _collect_recent_news(news_gen, symbols)
+
+            current_traces = extract_agent_traces(trace_agents, current_step=i + 1)
+            trace_history = _append_trace_history(trace_history, current_traces)
+            llm_status = apply_trace_runtime_status(llm_status, trace_history)
+
+            tick = build_tick_payload(
+                step=i + 1,
+                prices=prices,
+                spreads=spreads,
+                trades=list(recent_trades[-20:]),
+                agent_values=agent_values,
+                news=news_items,
+                agent_traces=list(trace_history),
+                llm_status=llm_status,
+            )
+
+            with state._lock:
+                state.step = i + 1
+                state.prices = prices
+                state.spreads = spreads
+                state.trades = list(recent_trades[-20:])
+                state.agent_values = agent_values
+                state.news = news_items
+                state.agent_traces = list(trace_history)
+                state.llm_status = dict(llm_status)
+
+            asyncio.run(manager.broadcast(tick))
+            time.sleep(0.05)
+    except Exception as exc:
         with state._lock:
-            state.step = i + 1
-            state.prices = prices
-            state.spreads = spreads
-            state.trades = list(recent_trades[-20:])
-            state.agent_values = agent_vals
-            state.news = news_items
+            state.active = False
+            state.llm_status = {
+                **state.llm_status,
+                "reason": f"simulation_error:{exc}",
+            }
+        asyncio.run(
+            manager.broadcast(
+                {
+                    "type": "error",
+                    "message": str(exc),
+                    "llm_status": dict(state.llm_status),
+                }
+            )
+        )
+        return
 
-        asyncio.run(manager.broadcast(tick))
-        time.sleep(0.05)
+    with state._lock:
+        state.active = False
 
-    state.active = False
-    asyncio.run(manager.broadcast({"type": "done", "step": state.step}))
+    asyncio.run(
+        manager.broadcast(
+            {
+                "type": "done",
+                "step": state.step,
+                "llm_status": dict(state.llm_status),
+            }
+        )
+    )
 
 
 # ---------- REST API ----------
 @app.post("/api/start")
 async def start_simulation(req: StartRequest):
+    from src.agents.llm_factory import LLMConfig
+
     if state.active:
         raise HTTPException(status_code=400, detail="Simulation already running")
 
+    start_config = LLMStartConfig.from_request(req)
+    llm_config = LLMConfig.from_env()
+    llm_status = build_llm_status(
+        requested=start_config.enable_llm_agents,
+        configured=llm_config.is_configured(),
+        enabled=False,
+        provider=llm_config.provider,
+        model_name=llm_config.model_name,
+        reason=None,
+    )
+    if start_config.enable_llm_agents and not llm_status["configured"]:
+        llm_status["reason"] = "llm_not_configured"
+
     state.reset()
-    state.active = True
-    state.paused = False
+    with state._lock:
+        state.active = True
+        state.paused = False
+        state.llm_status = dict(llm_status)
 
     thread = threading.Thread(
         target=run_simulation,
-        args=(req.symbols, req.steps, req.initial_cash),
+        args=(req.symbols, req.steps, req.initial_cash, start_config, llm_status),
         daemon=True,
     )
     thread.start()
-    return {"status": "started", "steps": req.steps}
+    return {
+        "status": "started",
+        "steps": req.steps,
+        "llm_status": llm_status,
+    }
 
 
 @app.post("/api/pause")
@@ -259,12 +494,7 @@ async def get_status():
         return {
             "active": state.active,
             "paused": state.paused,
-            "step": state.step,
-            "prices": state.prices,
-            "spreads": state.spreads,
-            "trades": state.trades[-20:],
-            "agent_values": state.agent_values,
-            "news": state.news,
+            **_state_payload(),
         }
 
 
@@ -275,15 +505,7 @@ async def websocket_endpoint(ws: WebSocket):
     try:
         with state._lock:
             if state.active:
-                await ws.send_json({
-                    "type": "tick",
-                    "step": state.step,
-                    "prices": state.prices,
-                    "spreads": state.spreads,
-                    "trades": state.trades[-20:],
-                    "agent_values": state.agent_values,
-                    "news": state.news,
-                })
+                await ws.send_json(_state_payload())
         while True:
             data = await ws.receive_text()
             if data == "ping":
@@ -294,4 +516,5 @@ async def websocket_endpoint(ws: WebSocket):
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run("src.server.main:app", host="0.0.0.0", port=8000, reload=True)

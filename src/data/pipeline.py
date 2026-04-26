@@ -11,15 +11,23 @@ from urllib.request import urlopen
 if sys.platform == "win32":
     import msvcrt
 
+    LOCK_SH = 0
+    LOCK_EX = 1
+    LOCK_UN = 2
+
     def _flock(fd, mode):
-        if mode == 0:  # LOCK_SH
+        if mode == LOCK_SH:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        elif mode == 1:  # LOCK_EX
+        elif mode == LOCK_EX:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        elif mode == 2:  # LOCK_UN
+        elif mode == LOCK_UN:
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 else:
     import fcntl
+
+    LOCK_SH = fcntl.LOCK_SH
+    LOCK_EX = fcntl.LOCK_EX
+    LOCK_UN = fcntl.LOCK_UN
 
     def _flock(fd, mode):
         fcntl.flock(fd, mode)
@@ -266,7 +274,7 @@ class SnapshotStore:
         write_frame = write_frame.drop_duplicates(subset=["date"], keep="last")
 
         with open(lock_path, "a+", encoding="utf-8") as lock_file:
-            _flock(lock_file.fileno(), 1)  # LOCK_EX = 1
+            _flock(lock_file.fileno(), LOCK_EX)
             try:
                 connection = duckdb.connect(database=database_path)
                 committed = False
@@ -290,7 +298,7 @@ class SnapshotStore:
                             pass
                     connection.close()
             finally:
-                _flock(lock_file.fileno(), 2)  # LOCK_UN = 2
+                _flock(lock_file.fileno(), LOCK_UN)
 
         return {"duckdb": database_path, "table": table}
 
@@ -302,7 +310,7 @@ class SnapshotStore:
 
         table = self._table(name)
         with open(lock_path, "a+", encoding="utf-8") as lock_file:
-            _flock(lock_file.fileno(), 0)  # LOCK_SH = 0
+            _flock(lock_file.fileno(), LOCK_SH)
             try:
                 connection = duckdb.connect(database=database_path, read_only=True)
                 try:
@@ -322,7 +330,7 @@ class SnapshotStore:
                 finally:
                     connection.close()
             finally:
-                _flock(lock_file.fileno(), 2)  # LOCK_UN = 2
+                _flock(lock_file.fileno(), LOCK_UN)
 
         if output_frame.empty or "date" not in output_frame.columns:
             return None

@@ -215,6 +215,8 @@ def _build_openai_chat(config: LLMConfig) -> Any:
         "temperature": resolved.temperature,
         "max_tokens": resolved.max_tokens,
         "api_key": resolved.api_key,
+        "timeout": _coerce_float(os.getenv("LLM_REQUEST_TIMEOUT"), 30.0),
+        "max_retries": _coerce_int(os.getenv("LLM_MAX_RETRIES"), 1),
     }
     if resolved.base_url:
         kwargs["base_url"] = resolved.base_url

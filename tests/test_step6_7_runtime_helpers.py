@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import unittest
+
+from src.server.runtime_helpers import (
+    LLMStartConfig,
+    apply_trace_runtime_status,
+    build_llm_status,
+    build_tick_payload,
+    extract_agent_traces,
+    filter_live_trading_tools,
+)
+
+
+class FakeAgent:
+    def __init__(self, agent_id: str, trace: dict):
+        self.agent_id = agent_id
+        self._trace = trace
+
+    def get_last_trace(self):
+        return self._trace
+
+
+class FakeTool:
+    def __init__(self, name: str):
+        self.name = name
+
+
+class FakeRequest:
+    enable_llm_agents = True
+    enable_news_agent = True
+    enable_risk_agent = False
+    enable_evaluator_agent = True
+    llm_allow_live_trading = False
+    llm_max_tool_calls = 0
+
+
+class RuntimeHelpersTests(unittest.TestCase):
+    def test_start_config_from_request_and_tool_filtering(self) -> None:
+        config = LLMStartConfig.from_request(FakeRequest())
+        tools = [FakeTool("get_market_data"), FakeTool("submit_order")]
+
+        filtered = filter_live_trading_tools(
+            tools, allow_live_trading=config.llm_allow_live_trading
+        )
+
+        self.assertTrue(config.enable_llm_agents)
+        self.assertEqual(config.llm_max_tool_calls, 1)
+        self.assertEqual([tool.name for tool in filtered], ["get_market_data"])
+
+    def test_extract_agent_traces_keeps_core_fields(self) -> None:
+        agent = FakeAgent(
+            "strategy-1",
+            {
+                "agent_id": "strategy-1",
+                "provider": "openai_compatible",
+                "model_name": "glm-4.7-flash",
+                "initial_thought": "准备买入",
+                "final_action": "submit_order",
+                "final_response": "done",
+                "errors": [],
+                "tool_calls": [{"name": "submit_order"}],
+                "tool_results": [{"success": True}],
+                "observation": {"price": 100},
+                "parsed_action": {"symbol": "AAPL"},
+                "order_id": "order-1",
+                "num_trades": 1,
+            },
+        )
+
+        traces = extract_agent_traces([agent], current_step=12)
+
+        self.assertEqual(len(traces), 1)
+        self.assertEqual(traces[0]["tick"], 12)
+        self.assertEqual(traces[0]["agent_id"], "strategy-1")
+        self.assertEqual(traces[0]["agent_type"], "FakeAgent")
+        self.assertEqual(traces[0]["final_action"], "submit_order")
+        self.assertEqual(traces[0]["provider"], "openai_compatible")
+        self.assertEqual(traces[0]["order_id"], "order-1")
+
+    def test_build_llm_status_and_tick_payload(self) -> None:
+        llm_status = build_llm_status(
+            requested=True,
+            configured=True,
+            enabled=True,
+            provider="openai_compatible",
+            model_name="glm-4.7",
+            reason=None,
+        )
+        payload = build_tick_payload(
+            step=3,
+            prices={"AAPL": 100.0},
+            spreads={"AAPL": 0.1},
+            trades=[],
+            agent_values={"mm-1": 100000.0},
+            news=[],
+            agent_traces=[{"agent_id": "strategy-1"}],
+            llm_status=llm_status,
+        )
+
+        self.assertTrue(payload["llm_status"]["enabled"])
+        self.assertEqual(payload["agent_traces"][0]["agent_id"], "strategy-1")
+        self.assertEqual(payload["step"], 3)
+
+    def test_apply_trace_runtime_status_surfaces_llm_errors(self) -> None:
+        llm_status = build_llm_status(
+            requested=True,
+            configured=True,
+            enabled=True,
+            provider="openai_compatible",
+            model_name="glm-4.7-flash",
+            reason=None,
+        )
+
+        updated = apply_trace_runtime_status(
+            llm_status,
+            [
+                {
+                    "agent_id": "strategy-1",
+                    "errors": ["llm_error"],
+                    "final_response": "LLM error: 429 overloaded",
+                }
+            ],
+        )
+
+        self.assertEqual(updated["reason"], "LLM error: 429 overloaded")
+
+
+if __name__ == "__main__":
+    unittest.main()

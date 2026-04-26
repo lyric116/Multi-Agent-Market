@@ -80,10 +80,21 @@ class NewsAgent(ReActAgent):
     def act(self, thought: str) -> None:
         """将 LLM 情绪分析结论写入记忆"""
         if not thought or thought.startswith("LLM error"):
+            self.record_simple_trace(
+                final_action="news_error",
+                final_response=thought or "",
+                thought=thought or "",
+                errors=["llm_error"] if thought.startswith("LLM error") else ["empty_response"],
+            )
             return
         self.log(
             f"宏观情绪分析: {thought}",
             meta={"event": "news_sentiment", "step": self.step_count},
+        )
+        self.record_simple_trace(
+            final_action="news_sentiment",
+            final_response=thought,
+            thought=thought,
         )
         if self.memory_store:
             try:
@@ -119,9 +130,11 @@ class StrategyAgent(ReActAgent):
         symbols: List[str],
         tools: List[Any],
         memory_store: Any = None,
+        allow_live_trading: bool = True,
         **kwargs: Any,
     ):
         super().__init__(agent_id, exchange, symbols, tools, memory_store, **kwargs)
+        self.allow_live_trading = allow_live_trading
 
     def observe(self) -> Dict[str, Any]:
         """收集所有股票的行情数据和账户信息"""
@@ -158,19 +171,27 @@ class StrategyAgent(ReActAgent):
         account_str = json.dumps(observation.get("account", {}), default=str)
         memory_str = json.dumps(observation.get("recent_memory", []), default=str)
 
-        system_prompt = (
-            "你是一个严格的量化交易策略师。你必须基于客观的市场数据做出决策。\n"
-            "决策规则：\n"
-            "1. 只有在中长期趋势明确时才能买入/卖出，避免频繁交易\n"
-            "2. 单笔订单数量不超过50股\n"
-            "3. 现金余额必须足以覆盖买入成本\n"
-            "4. 持仓不能超过200股/标的\n"
-            "5. 无明确机会时应持有（不操作）\n"
-            "当需要下单时，请按以下格式调用 submit_order 工具：\n"
-            '{"name": "submit_order", "parameters": {"symbol": "AAPL", "side": "buy", "quantity": 10, "order_type": "limit", "price": 150.0}}\n'
-            "不需要下单时，回复：保持观望\n"
-            "请用中文回答。"
-        )
+        if self.allow_live_trading:
+            system_prompt = (
+                "你是一个严格的量化交易策略师。你必须基于客观的市场数据做出决策。\n"
+                "决策规则：\n"
+                "1. 只有在中长期趋势明确时才能买入/卖出，避免频繁交易\n"
+                "2. 单笔订单数量不超过50股\n"
+                "3. 现金余额必须足以覆盖买入成本\n"
+                "4. 持仓不能超过200股/标的\n"
+                "5. 无明确机会时应持有（不操作）\n"
+                "当需要下单时，请按以下格式调用 submit_order 工具：\n"
+                '{"name": "submit_order", "parameters": {"symbol": "AAPL", "side": "buy", "quantity": 10, "order_type": "limit", "price": 150.0}}\n'
+                "不需要下单时，回复：保持观望\n"
+                "请用中文回答。"
+            )
+        else:
+            system_prompt = (
+                "你是一个严格的量化交易策略师，但当前处于只读建议模式。\n"
+                "你不能真实下单，也不能调用 submit_order。\n"
+                "请只基于客观市场数据给出简短建议，格式：建议：[买入/卖出/观望]，理由：xxx\n"
+                "请用中文回答。"
+            )
         user_prompt = (
             f"当前账户：\n{account_str}\n\n"
             f"行情数据：\n{market_data_str}\n\n"
@@ -200,6 +221,12 @@ class StrategyAgent(ReActAgent):
                 "策略决策为空，跳过下单",
                 meta={"event": "decision_error", "reason": "empty_thought"},
             )
+            self.record_simple_trace(
+                final_action="decision_error",
+                final_response="",
+                thought="",
+                errors=["empty_thought"],
+            )
             return
 
         if thought.startswith("LLM error"):
@@ -207,12 +234,36 @@ class StrategyAgent(ReActAgent):
                 f"策略决策失败: {thought}",
                 meta={"event": "decision_error", "reason": "llm_error"},
             )
+            self.record_simple_trace(
+                final_action="decision_error",
+                final_response=thought,
+                thought=thought,
+                errors=["llm_error"],
+            )
+            return
+
+        if not getattr(self, "allow_live_trading", True):
+            final_action = "hold" if "观望" in thought else "advice_only"
+            self.log(
+                f"策略建议: {thought}",
+                meta={"event": "decision", "action": final_action, "raw_thought": thought},
+            )
+            self.record_simple_trace(
+                final_action=final_action,
+                final_response=thought,
+                thought=thought,
+            )
             return
 
         if "保持观望" in thought:
             self.log(
                 "策略决策: 保持观望",
                 meta={"event": "decision", "action": "hold", "raw_thought": thought},
+            )
+            self.record_simple_trace(
+                final_action="hold",
+                final_response=thought,
+                thought=thought,
             )
             return
 
@@ -226,6 +277,12 @@ class StrategyAgent(ReActAgent):
                     "raw_thought": thought,
                 },
             )
+            self.record_simple_trace(
+                final_action="decision_error",
+                final_response=thought,
+                thought=thought,
+                errors=["missing_submit_order"],
+            )
             return
 
         normalized, error = self._normalize_order_decision(decision)
@@ -238,6 +295,13 @@ class StrategyAgent(ReActAgent):
                     "parsed_action": decision,
                     "raw_thought": thought,
                 },
+            )
+            self.record_simple_trace(
+                final_action="decision_error",
+                final_response=thought,
+                thought=thought,
+                errors=[error],
+                extra={"parsed_action": decision},
             )
             return
 
@@ -270,6 +334,22 @@ class StrategyAgent(ReActAgent):
                     "num_trades": len(trades),
                 },
             )
+            self.record_simple_trace(
+                final_action="submit_order",
+                final_response=thought,
+                thought=thought,
+                extra={
+                    "parsed_action": {
+                        "symbol": normalized["symbol"],
+                        "side": normalized["side"].value,
+                        "order_type": normalized["order_type"].value,
+                        "quantity": normalized["quantity"],
+                        "price": normalized["price"],
+                    },
+                    "num_trades": len(trades),
+                    "order_id": order.order_id,
+                },
+            )
         except Exception as e:
             self.log(
                 f"下单失败: {e}",
@@ -281,6 +361,21 @@ class StrategyAgent(ReActAgent):
                     "order_type": normalized["order_type"].value,
                     "quantity": normalized["quantity"],
                     "price": normalized["price"],
+                },
+            )
+            self.record_simple_trace(
+                final_action="order_error",
+                final_response=thought,
+                thought=thought,
+                errors=[str(e)],
+                extra={
+                    "parsed_action": {
+                        "symbol": normalized["symbol"],
+                        "side": normalized["side"].value,
+                        "order_type": normalized["order_type"].value,
+                        "quantity": normalized["quantity"],
+                        "price": normalized["price"],
+                    }
                 },
             )
 
@@ -385,6 +480,7 @@ class RiskAgent:
         self.step_count = 0
         self.hub = hub
         self.memory: list = []
+        self._last_trace: Dict[str, Any] = {}
         self._recent_order_ticks = defaultdict(deque)
         self.exchange.set_risk_policy(self.evaluate_order_intent)
         self._intent_sid = self.hub.on(
@@ -421,6 +517,29 @@ class RiskAgent:
             meta={"event": "order_intent", "payload": payload},
         )
 
+    def _record_trace(
+        self,
+        *,
+        final_action: str,
+        final_response: str,
+        observation: Dict[str, Any],
+        errors: List[str] | None = None,
+    ) -> None:
+        self._last_trace = {
+            "step": self.step_count + 1,
+            "agent_id": self.agent_id,
+            "observation": observation,
+            "initial_thought": None,
+            "tool_calls": [],
+            "tool_results": [],
+            "errors": errors or [],
+            "final_response": final_response,
+            "final_action": final_action,
+        }
+
+    def get_last_trace(self) -> Dict[str, Any]:
+        return dict(self._last_trace)
+
     def evaluate_order_intent(
         self, order: Any, payload: Dict[str, Any]
     ) -> str | None:
@@ -439,7 +558,10 @@ class RiskAgent:
         # 规则1：单笔数量不超过 100
         if quantity > self.MAX_ORDER_QUANTITY:
             return self._reject(
-                order_id, agent_id, f"数量超限: {quantity} > {self.MAX_ORDER_QUANTITY}"
+                order_id,
+                agent_id,
+                f"数量超限: {quantity} > {self.MAX_ORDER_QUANTITY}",
+                payload,
             )
 
         # 规则2：单笔金额不超过 50000
@@ -449,6 +571,7 @@ class RiskAgent:
                 order_id,
                 agent_id,
                 f"单笔金额超限: {order_value:.2f} > {self.MAX_ORDER_VALUE}",
+                payload,
             )
 
         # 规则3：空头不允许（卖出必须有持仓）
@@ -461,9 +584,10 @@ class RiskAgent:
                         order_id,
                         agent_id,
                         f"持仓不足: 持有{position}股，卖出{quantity}股",
+                        payload,
                     )
             except Exception:
-                return self._reject(order_id, agent_id, "持仓检查失败")
+                return self._reject(order_id, agent_id, "持仓检查失败", payload)
 
         # 规则4：多头不允许保证金不足（简化版：检查现金）
         if side == "buy":
@@ -476,9 +600,10 @@ class RiskAgent:
                         order_id,
                         agent_id,
                         f"现金不足: 现金{cash:.2f}，需要{cost:.2f}",
+                        payload,
                     )
             except Exception:
-                return self._reject(order_id, agent_id, "现金检查失败")
+                return self._reject(order_id, agent_id, "现金检查失败", payload)
 
         # 规则5：持仓集中度限制
         try:
@@ -491,9 +616,10 @@ class RiskAgent:
                     order_id,
                     agent_id,
                     f"持仓超限: {projected_position} > {self.MAX_POSITION_PER_SYMBOL}",
+                    payload,
                 )
         except Exception:
-            return self._reject(order_id, agent_id, "持仓集中度检查失败")
+            return self._reject(order_id, agent_id, "持仓集中度检查失败", payload)
 
         # 规则6：价格偏离保护
         if order_type == "limit" and price:
@@ -509,6 +635,7 @@ class RiskAgent:
                             f"价格偏离过大: deviation={deviation:.2%} "
                             f"> {self.MAX_PRICE_DEVIATION_RATIO:.2%}"
                         ),
+                        payload,
                     )
 
         # 规则7：下单频率限制
@@ -524,6 +651,7 @@ class RiskAgent:
                     f"下单频率超限: {len(recent_ticks)} >= "
                     f"{self.MAX_ORDERS_PER_WINDOW} in {self.ORDER_FREQ_WINDOW} ticks"
                 ),
+                payload,
             )
         recent_ticks.append(current_tick)
 
@@ -535,9 +663,20 @@ class RiskAgent:
                 "agent_id": agent_id,
             },
         )
+        self._record_trace(
+            final_action="risk_pass",
+            final_response="approved",
+            observation=dict(payload),
+        )
         return None
 
-    def _reject(self, order_id: str, agent_id: str, reason: str) -> str:
+    def _reject(
+        self,
+        order_id: str,
+        agent_id: str,
+        reason: str,
+        payload: Dict[str, Any] | None = None,
+    ) -> str:
         """记录拒绝原因，并返回给 Exchange 发拒单事件。"""
         self.log(
             f"风控拦截: {agent_id} 订单被拒绝，原因: {reason}",
@@ -547,6 +686,12 @@ class RiskAgent:
                 "agent_id": agent_id,
                 "reason": reason,
             },
+        )
+        self._record_trace(
+            final_action="risk_reject",
+            final_response=reason,
+            observation=dict(payload or {}),
+            errors=[reason],
         )
         return reason
 
@@ -629,10 +774,21 @@ class EvaluatorAgent(ReActAgent):
     def act(self, thought: str) -> None:
         """将评估结果写入记忆"""
         if not thought or thought.startswith("LLM error"):
+            self.record_simple_trace(
+                final_action="evaluation_error",
+                final_response=thought or "",
+                thought=thought or "",
+                errors=["llm_error"] if thought.startswith("LLM error") else ["empty_response"],
+            )
             return
         self.log(
             f"绩效评估: {thought}",
             meta={"event": "evaluation", "step": self.step_count},
+        )
+        self.record_simple_trace(
+            final_action="evaluation",
+            final_response=thought,
+            thought=thought,
         )
         if self.memory_store:
             try:

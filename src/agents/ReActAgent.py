@@ -310,13 +310,9 @@ class ReActAgent(BaseAgent):
 
     def _record_trace(self, trace: Dict[str, Any]) -> None:
         self._last_trace = trace
-        self.log(
-            "ReAct trace recorded",
-            meta={"event": "react_trace", "trace": trace},
-        )
 
     def get_last_trace(self) -> Dict[str, Any]:
-        return dict(self._last_trace)
+        return dict(getattr(self, "_last_trace", {}))
 
     def step(self) -> None:
         """执行一步 ReAct 循环"""
@@ -354,3 +350,31 @@ class ReActAgent(BaseAgent):
             lines.append(f"[{key}]: {value}")
         lines.append("\n请基于以上信息做出交易决策，并说明理由。")
         return "\n".join(lines)
+
+    def record_simple_trace(
+        self,
+        *,
+        final_action: str,
+        final_response: str,
+        thought: Optional[str] = None,
+        errors: Optional[List[str]] = None,
+        tool_calls: Optional[List[Dict[str, Any]]] = None,
+        tool_results: Optional[List[Dict[str, Any]]] = None,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        trace = {
+            "step": getattr(self, "step_count", 0),
+            "agent_id": self.agent_id,
+            "provider": getattr(self, "model_provider", None),
+            "model_name": getattr(self, "model_name", None),
+            "observation": getattr(self, "_last_observation", {}),
+            "initial_thought": thought if thought is not None else final_response,
+            "tool_calls": tool_calls or [],
+            "tool_results": tool_results or [],
+            "errors": errors or [],
+            "final_response": final_response,
+            "final_action": final_action,
+        }
+        if extra:
+            trace.update(extra)
+        self._record_trace(trace)

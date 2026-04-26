@@ -83,6 +83,121 @@ body {
   gap: 16px;
 }
 
+.control-deck {
+  padding: 16px 24px 0;
+}
+
+.config-panel {
+  overflow: hidden;
+}
+
+.config-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  padding: 16px;
+}
+
+.config-field,
+.config-symbols {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.config-field span,
+.config-symbols span,
+.llm-meta span {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--color-text-dim);
+}
+
+.config-field input {
+  background: #0d0d18;
+  border: 1px solid #1a1a3a;
+  color: var(--color-text);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+}
+
+.symbol-chip-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.symbol-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 10px;
+  border-radius: 999px;
+  border: 1px solid #1a1a3a;
+  background: #0d0d18;
+  color: var(--border-neon);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 16px 16px;
+}
+
+.config-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #1a1a3a;
+  background: #0d0d18;
+  font-size: 12px;
+}
+
+.config-toggle input {
+  accent-color: var(--border-neon);
+}
+
+.llm-state {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #1a1a3a;
+}
+
+.llm-state.ready {
+  color: var(--color-up);
+  border-color: var(--color-up);
+}
+
+.llm-state.warn {
+  color: var(--color-warn);
+  border-color: var(--color-warn);
+}
+
+.llm-state.idle {
+  color: var(--color-text-dim);
+}
+
+.llm-meta {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+  padding: 0 16px 16px;
+}
+
+.llm-reason {
+  color: var(--color-down) !important;
+}
+
 /* ---------- News Ticker ---------- */
 .news-ticker {
   display: flex;
@@ -107,25 +222,29 @@ body {
 /* ---------- Dashboard Grid ---------- */
 .dashboard-grid {
   display: grid;
-  grid-template-columns: 2fr 1fr;
-  grid-template-rows: auto auto;
+  grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr);
+  grid-template-areas:
+    "price trades"
+    "pnl trades"
+    "trace trace";
   gap: 16px;
   padding: 16px 24px;
 }
 
 .price-panel {
-  grid-column: 1 / 2;
-  grid-row: 1;
+  grid-area: price;
 }
 
 .trades-panel {
-  grid-column: 2 / 3;
-  grid-row: 1 / 3;
+  grid-area: trades;
 }
 
 .pnl-panel {
-  grid-column: 1 / 2;
-  grid-row: 2;
+  grid-area: pnl;
+}
+
+.trace-panel {
+  grid-area: trace;
 }
 
 /* ---------- Panel ---------- */
@@ -176,12 +295,29 @@ body {
 }
 
 @media (max-width: 900px) {
+  .config-grid,
+  .toggle-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .llm-meta {
+    flex-direction: column;
+    gap: 8px;
+  }
+
   .dashboard-grid {
     grid-template-columns: 1fr;
-    grid-template-rows: auto;
+    grid-template-areas:
+      "price"
+      "trades"
+      "pnl"
+      "trace";
   }
-  .price-panel, .trades-panel, .pnl-panel {
-    grid-column: 1;
-    grid-row: auto;
+
+  .price-panel,
+  .trades-panel,
+  .pnl-panel,
+  .trace-panel {
+    min-width: 0;
   }
 }

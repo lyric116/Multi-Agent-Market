@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import asyncio
+import unittest
+from unittest.mock import patch
+
+from src.server import main as server_main
+
+
+class DummyThread:
+    instances = []
+
+    def __init__(self, target, args, daemon):
+        self.target = target
+        self.args = args
+        self.daemon = daemon
+        self.started = False
+        DummyThread.instances.append(self)
+
+    def start(self) -> None:
+        self.started = True
+
+
+class Step6ServerApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        DummyThread.instances = []
+        server_main.state.reset()
+
+    def tearDown(self) -> None:
+        server_main.state.reset()
+
+    def test_status_exposes_llm_and_trace_fields(self) -> None:
+        with server_main.state._lock:
+            server_main.state.active = True
+            server_main.state.step = 7
+            server_main.state.agent_traces = [{"agent_id": "strategy-agent-1"}]
+            server_main.state.llm_status = {"requested": True, "enabled": False}
+
+        payload = asyncio.run(server_main.get_status())
+
+        self.assertTrue(payload["active"])
+        self.assertEqual(payload["step"], 7)
+        self.assertEqual(payload["agent_traces"][0]["agent_id"], "strategy-agent-1")
+        self.assertTrue(payload["llm_status"]["requested"])
+
+    def test_start_simulation_passes_llm_config_to_worker(self) -> None:
+        req = server_main.StartRequest(
+            steps=5,
+            enable_llm_agents=True,
+            enable_news_agent=False,
+            enable_risk_agent=True,
+            llm_allow_live_trading=False,
+            llm_max_tool_calls=4,
+        )
+
+        with patch("src.server.main.threading.Thread", DummyThread):
+            response = asyncio.run(server_main.start_simulation(req))
+
+        self.assertEqual(len(DummyThread.instances), 1)
+        thread = DummyThread.instances[0]
+        self.assertTrue(thread.started)
+        self.assertIs(thread.target, server_main.run_simulation)
+        self.assertEqual(thread.args[0], req.symbols)
+        self.assertEqual(thread.args[1], 5)
+        self.assertEqual(thread.args[2], req.initial_cash)
+
+        start_config = thread.args[3]
+        llm_status = thread.args[4]
+
+        self.assertTrue(start_config.enable_llm_agents)
+        self.assertTrue(start_config.enable_risk_agent)
+        self.assertFalse(start_config.llm_allow_live_trading)
+        self.assertEqual(start_config.llm_max_tool_calls, 4)
+        self.assertTrue(response["llm_status"]["requested"])
+        self.assertEqual(response["llm_status"], llm_status)
+
+
+if __name__ == "__main__":
+    unittest.main()
