@@ -29,6 +29,7 @@ from src.environment.event_hub import (
 
 from .config import AgentSpec, ExperimentConfig
 from .metrics import build_experiment_metrics
+from .reporting import generate_experiment_report
 
 
 class ExperimentRunner:
@@ -216,6 +217,8 @@ class ExperimentRunner:
         }
         output_path = self._write_result(result)
         result["output_path"] = str(output_path)
+        result["artifacts"] = generate_experiment_report(result, output_path=output_path)
+        self._write_result(result)
         return result
 
     def _set_random_seed(self) -> None:
