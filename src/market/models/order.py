@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Optional
+from typing import Any, Dict, Optional
 
 
 class OrderType(Enum):
@@ -127,6 +127,22 @@ class Order:
             f"filled={self.filled_quantity}, status={self.status.value})"
         )
 
+    def to_dict(self) -> Dict[str, Any]:
+        """标准序列化结果，统一使用 snake_case。"""
+        return {
+            "order_id": self.order_id,
+            "agent_id": self.agent_id,
+            "symbol": self.symbol,
+            "order_type": self.order_type.value,
+            "side": self.side.value,
+            "quantity": int(self.quantity),
+            "price": None if self.price is None else float(self.price),
+            "timestamp": self.timestamp,
+            "status": self.status.value,
+            "filled_quantity": int(self.filled_quantity),
+            "remaining_quantity": int(self.remaining_quantity),
+        }
+
 
 @dataclass
 class Trade:
@@ -165,3 +181,17 @@ class Trade:
             f"{self.quantity}@{self.price}, "
             f"{self.buyer_id}<->{self.seller_id})"
         )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """标准序列化结果，统一使用 snake_case。"""
+        return {
+            "trade_id": self.trade_id,
+            "symbol": self.symbol,
+            "buy_order_id": self.buy_order_id,
+            "sell_order_id": self.sell_order_id,
+            "buyer_id": self.buyer_id,
+            "seller_id": self.seller_id,
+            "price": float(self.price),
+            "quantity": int(self.quantity),
+            "timestamp": self.timestamp,
+        }

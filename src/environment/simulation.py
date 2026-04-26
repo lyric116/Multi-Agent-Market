@@ -73,23 +73,30 @@ class Simulation:
             return
         self.hub.off(ev, sid)
 
-    def register_agent(self, agent: Any, agentId: Optional[str] = None) -> str:
-        if agentId is None:
-            agentId = f"agent_{len(self.agents)}"
+    def register_agent(
+        self,
+        agent: Any,
+        agent_id: Optional[str] = None,
+        agentId: Optional[str] = None,
+    ) -> str:
+        if agent_id is None:
+            agent_id = agentId
+        if agent_id is None:
+            agent_id = f"agent_{len(self.agents)}"
 
-        if agentId in self.agent_id_map:
-            raise ValueError(f"Agent {agentId} already registered")
+        if agent_id in self.agent_id_map:
+            raise ValueError(f"Agent {agent_id} already registered")
 
-        self.exchange.register_agent(agentId, self.initial_cash)
+        self.exchange.register_agent(agent_id, self.initial_cash)
         self.agents.append(agent)
-        self.agent_id_map[agentId] = agent
+        self.agent_id_map[agent_id] = agent
 
-        if hasattr(agent, "agentId"):
-            agent.agentId = agentId
+        setattr(agent, "agent_id", agent_id)
+        setattr(agent, "agentId", agent_id)
         if hasattr(agent, "exchange"):
             agent.exchange = self.exchange
 
-        agent.market = AgentClient(self.exchange, agentId)
+        agent.market = AgentClient(self.exchange, agent_id)
 
         sid_data = None
         sid_snap = None
@@ -99,27 +106,31 @@ class Simulation:
             def on_data(msg, ag=agent):
                 ag.on_event({"type": EV_DATA, "payload": msg.get("payload"), "msg": msg})
 
-            sid_data = self.on(EV_DATA, on_data, name=f"{agentId}_data")
+            sid_data = self.on(EV_DATA, on_data, name=f"{agent_id}_data")
 
         if hasattr(agent, "on_snapshot"):
             sid_snap = self.on(
                 EV_SNAPSHOT,
                 lambda msg, ag=agent: ag.on_snapshot(msg.get("payload")),
-                name=f"{agentId}_snapshot",
+                name=f"{agent_id}_snapshot",
             )
 
-        self._recv[agentId] = {"data": sid_data, "snapshot": sid_snap}
-        return agentId
+        self._recv[agent_id] = {"data": sid_data, "snapshot": sid_snap}
+        return agent_id
 
-    def unregister_agent(self, agentId: str) -> None:
-        if agentId not in self.agent_id_map:
+    def unregister_agent(
+        self, agent_id: Optional[str] = None, agentId: Optional[str] = None
+    ) -> None:
+        if agent_id is None:
+            agent_id = agentId
+        if agent_id is None or agent_id not in self.agent_id_map:
             return
 
-        agent = self.agent_id_map.pop(agentId)
+        agent = self.agent_id_map.pop(agent_id)
         if agent in self.agents:
             self.agents.remove(agent)
 
-        rec = self._recv.pop(agentId, None)
+        rec = self._recv.pop(agent_id, None)
         if rec:
             if rec.get("data"):
                 self.off(EV_DATA, rec["data"])
@@ -156,7 +167,7 @@ class Simulation:
                     agent.step()
                 except Exception as exc:
                     print(
-                        f"Error in agent {getattr(agent, 'agentId', 'unknown')}: {exc}"
+                        f"Error in agent {getattr(agent, 'agent_id', getattr(agent, 'agentId', 'unknown'))}: {exc}"
                     )
 
         if not advanced:
@@ -240,12 +251,12 @@ class Simulation:
 
         return out
 
-    def getAgentPerformance(self, agentId: str) -> Dict[str, Any]:
-        if agentId not in self.agent_id_map:
-            raise ValueError(f"Agent {agentId} not found")
+    def get_agent_performance(self, agent_id: str) -> Dict[str, Any]:
+        if agent_id not in self.agent_id_map:
+            raise ValueError(f"Agent {agent_id} not found")
 
-        account = self.exchange.get_account(agentId)
-        pnl = self.agent_pnl[agentId]
+        account = self.exchange.get_account(agent_id)
+        pnl = self.agent_pnl[agent_id]
 
         if not pnl:
             return {
@@ -267,10 +278,10 @@ class Simulation:
             if dd > mdd:
                 mdd = dd
 
-        trades = self.exchange.get_trade_history(agentId=agentId)
+        trades = self.exchange.get_trade_history(agent_id=agent_id)
 
         return {
-            "agent_id": agentId,
+            "agent_id": agent_id,
             "initial_value": self.initial_cash,
             "current_value": cur,
             "total_return": ret,
@@ -282,8 +293,17 @@ class Simulation:
             "positions": account["positions"],
         }
 
+    def getAgentPerformance(self, agentId: str) -> Dict[str, Any]:
+        return self.get_agent_performance(agentId)
+
+    def get_all_performance(self) -> Dict[str, Dict[str, Any]]:
+        return {
+            aid: self.get_agent_performance(aid)
+            for aid in self.agent_id_map.keys()
+        }
+
     def getAllPerformance(self) -> Dict[str, Dict[str, Any]]:
-        return {aid: self.getAgentPerformance(aid) for aid in self.agent_id_map.keys()}
+        return self.get_all_performance()
 
     def reset(self) -> None:
         self.exchange = Exchange(initial_cash=self.initial_cash, hub=self.hub)
@@ -298,8 +318,8 @@ class Simulation:
         for aid, agent in old.items():
             self.exchange.register_agent(aid, self.initial_cash)
             self.agent_id_map[aid] = agent
-            if hasattr(agent, "agentId"):
-                agent.agentId = aid
+            setattr(agent, "agent_id", aid)
+            setattr(agent, "agentId", aid)
             if hasattr(agent, "exchange"):
                 agent.exchange = self.exchange
             agent.market = AgentClient(self.exchange, aid)
@@ -318,7 +338,7 @@ class Simulation:
             if hasattr(self.data_feed, "reset"):
                 self.data_feed.reset()
 
-    def getMarketSnapshot(self) -> Dict[str, Any]:
+    def get_market_snapshot(self) -> Dict[str, Any]:
         snapshot = {
             "step": self.current_step,
             "symbols": {},
@@ -338,6 +358,9 @@ class Simulation:
             }
 
         return snapshot
+
+    def getMarketSnapshot(self) -> Dict[str, Any]:
+        return self.get_market_snapshot()
 
     def close(self) -> None:
         for aid in list(self._recv.keys()):

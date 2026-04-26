@@ -31,7 +31,7 @@ def create_all_tools(
     tools: List[BaseTool] = []
 
     # 市场工具
-    tools.extend(create_market_tools(exchange=exchange, agentId=agent_id))
+    tools.extend(create_market_tools(exchange=exchange, agent_id=agent_id))
 
     # 新闻工具
     if news_generator:

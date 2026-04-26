@@ -68,7 +68,7 @@ class GetAccountTool(BaseTool):
 
     args_schema: type[BaseModel] = GetAccountInput
     exchange: Exchange = Field(exclude=True)
-    agentId: str = Field(exclude=True)
+    agent_id: str = Field(exclude=True)
 
     class Config:
         arbitrary_types_allowed = True
@@ -76,7 +76,11 @@ class GetAccountTool(BaseTool):
     def _run(self) -> Dict[str, Any]:
         """执行工具"""
         try:
-            return {"success": True, "data": self.exchange.get_account(self.agentId)}
+            return {
+                "success": True,
+                "agent_id": self.agent_id,
+                "data": self.exchange.get_account(self.agent_id),
+            }
         except Exception as e:
             return {"success": False, "error": str(e)}
 
@@ -116,7 +120,7 @@ class SubmitOrderTool(BaseTool):
 
     args_schema: type[BaseModel] = SubmitOrderInput
     exchange: Exchange = Field(exclude=True)
-    agentId: str = Field(exclude=True)
+    agent_id: str = Field(exclude=True)
 
     class Config:
         arbitrary_types_allowed = True
@@ -146,31 +150,30 @@ class SubmitOrderTool(BaseTool):
 
             # 提交订单
             order, trades = self.exchange.submit_order(
-                agent_id=self.agentId,
+                agent_id=self.agent_id,
                 symbol=symbol,
                 order_type=orderType,
                 side=orderSide,
                 quantity=quantity,
                 price=price,
             )
+            order_payload = order.to_dict()
+            trade_payloads = []
+            for trade in trades:
+                serialized = trade.to_dict()
+                serialized["counterparty_id"] = (
+                    trade.seller_id
+                    if orderSide == OrderSide.BUY
+                    else trade.buyer_id
+                )
+                serialized["side"] = orderSide.value
+                trade_payloads.append(serialized)
 
             return {
                 "success": True,
-                "order_id": order.orderId,
-                "status": order.status.value,
-                "filled_quantity": order.filledQuantity,
-                "remaining_quantity": order.remainingQuantity,
+                **order_payload,
                 "num_trades": len(trades),
-                "trades": [
-                    {
-                        "price": t.price,
-                        "quantity": t.quantity,
-                        "counterparty": (
-                            t.sellerId if orderSide == OrderSide.BUY else t.buyerId
-                        ),
-                    }
-                    for t in trades
-                ],
+                "trades": trade_payloads,
             }
         except Exception as e:
             return {"success": False, "error": str(e)}
@@ -210,7 +213,7 @@ class GetTradeHistoryTool(BaseTool):
 
     args_schema: type[BaseModel] = GetTradeHistoryInput
     exchange: Exchange = Field(exclude=True)
-    agentId: str = Field(exclude=True)
+    agent_id: str = Field(exclude=True)
 
     class Config:
         arbitrary_types_allowed = True
@@ -223,7 +226,7 @@ class GetTradeHistoryTool(BaseTool):
     ) -> Dict[str, Any]:
         """执行工具"""
         try:
-            trades = self.exchange.get_trade_history(symbol=symbol, agent_id=self.agentId)
+            trades = self.exchange.get_trade_history(symbol=symbol, agent_id=self.agent_id)
 
             if after_ts is not None:
                 trades = [
@@ -238,15 +241,12 @@ class GetTradeHistoryTool(BaseTool):
 
             return {
                 "success": True,
+                "agent_id": self.agent_id,
                 "num_trades": len(trades),
                 "trades": [
                     {
-                        "trade_id": t.tradeId,
-                        "symbol": t.symbol,
-                        "side": "buy" if t.buyerId == self.agentId else "sell",
-                        "price": t.price,
-                        "quantity": t.quantity,
-                        "timestamp": t.timestamp,
+                        **t.to_dict(),
+                        "side": "buy" if t.buyer_id == self.agent_id else "sell",
                     }
                     for t in trades
                 ],
@@ -265,20 +265,28 @@ class GetTradeHistoryTool(BaseTool):
         raise NotImplementedError("get_trade_history does not support async")
 
 
-def create_market_tools(exchange: Exchange, agentId: str):
+def create_market_tools(
+    exchange: Exchange,
+    agent_id: Optional[str] = None,
+    agentId: Optional[str] = None,
+):
     """
     创建市场交易工具集合
 
     Args:
         exchange: 交易所实例
-        agentId: Agent ID
+        agent_id: Agent ID
 
     Returns:
         工具列表
     """
+    resolved_agent_id = agent_id or agentId
+    if not resolved_agent_id:
+        raise ValueError("agent_id must be provided")
+
     return [
         GetMarketDataTool(exchange=exchange),
-        GetAccountTool(exchange=exchange, agentId=agentId),
-        SubmitOrderTool(exchange=exchange, agentId=agentId),
-        GetTradeHistoryTool(exchange=exchange, agentId=agentId),
+        GetAccountTool(exchange=exchange, agent_id=resolved_agent_id),
+        SubmitOrderTool(exchange=exchange, agent_id=resolved_agent_id),
+        GetTradeHistoryTool(exchange=exchange, agent_id=resolved_agent_id),
     ]

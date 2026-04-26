@@ -186,44 +186,33 @@ class Exchange:
         for trade in trades:
             trade.timestamp = float(self.current_time)
             self._settle_trade(trade)
-            self.hub.emit(
-                EV_TRADE,
+            trade_payload = trade.to_dict()
+            trade_payload.update(
                 {
-                    "trade_id": trade.trade_id,
-                    "symbol": trade.symbol,
                     "side": order.side.value,
-                    "buy_order_id": trade.buy_order_id,
-                    "sell_order_id": trade.sell_order_id,
-                    "buyer_id": trade.buyer_id,
-                    "seller_id": trade.seller_id,
-                    "price": float(trade.price),
-                    "quantity": int(trade.quantity),
-                    "timestamp": trade.timestamp,
                     "cmd_id": cmd_id,
                     "order_id": order.order_id,
-                },
+                }
+            )
+            self.hub.emit(
+                EV_TRADE,
+                trade_payload,
                 key=trade.trade_id,
                 src="exchange",
             )
 
         self.trade_records.extend(trades)
+        order_payload = order.to_dict()
+        order_payload.update(
+            {
+                "cmd_id": cmd_id,
+                "trade_ids": [t.trade_id for t in trades],
+            }
+        )
 
         self.hub.emit(
             EV_ORDER_ACK,
-            {
-                "cmd_id": cmd_id,
-                "order_id": order.order_id,
-                "agent_id": order.agent_id,
-                "symbol": order.symbol,
-                "order_type": order.order_type.value,
-                "side": order.side.value,
-                "quantity": int(order.quantity),
-                "price": None if order.price is None else float(order.price),
-                "filled_quantity": int(order.filled_quantity),
-                "status": order.status.value,
-                "timestamp": self.current_time,
-                "trade_ids": [t.trade_id for t in trades],
-            },
+            order_payload,
             key=cmd_id or order.order_id,
             src="exchange",
         )
@@ -347,9 +336,15 @@ class Exchange:
         self.order_books[symbol].last_price = float(price)
 
     def get_trade_history(
-        self, symbol: Optional[str] = None, agent_id: Optional[str] = None
+        self,
+        symbol: Optional[str] = None,
+        agent_id: Optional[str] = None,
+        agentId: Optional[str] = None,
     ) -> List[Trade]:
         """获取交易历史（使用索引优化）/ Get trade history with index optimization"""
+        if agent_id is None:
+            agent_id = agentId
+
         # ✅ 性能优化：优先使用索引 / Performance optimization: use index when possible
         if symbol is not None and agent_id is None:
             return self._trades_by_symbol.get(symbol, []).copy()
