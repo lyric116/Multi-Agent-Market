@@ -75,6 +75,27 @@ class Step2StrategyAgentActTests(unittest.TestCase):
         self.assertEqual(exchange.calls, [])
         self.assertEqual(agent.memory[-1]["meta"]["action"], "hold")
 
+    def test_plain_text_hold_is_treated_as_hold(self) -> None:
+        exchange = RecordingExchange()
+        agent = build_agent(exchange)
+
+        agent.act("建议：观望，等待更清晰信号。")
+
+        self.assertEqual(exchange.calls, [])
+        self.assertEqual(agent.get_last_trace()["final_action"], "hold")
+        self.assertEqual(agent.memory[-1]["meta"]["action"], "hold")
+
+    def test_plain_text_buy_advice_downgrades_to_advice_only(self) -> None:
+        exchange = RecordingExchange()
+        agent = build_agent(exchange)
+
+        agent.act("建议：买入，理由：趋势向上，但本次未给出具体下单参数。")
+
+        self.assertEqual(exchange.calls, [])
+        self.assertEqual(agent.get_last_trace()["final_action"], "advice_only")
+        self.assertEqual(agent.memory[-1]["meta"]["action"], "advice_only")
+        self.assertEqual(agent.get_last_trace()["parsed_action"]["side"], "buy")
+
     def test_invalid_action_is_logged_and_ignored(self) -> None:
         exchange = RecordingExchange()
         agent = build_agent(exchange)

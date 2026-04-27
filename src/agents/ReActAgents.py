@@ -257,20 +257,47 @@ class StrategyAgent(ReActAgent):
             )
             return
 
-        if "保持观望" in thought:
+        text_fallback = self._classify_text_fallback(thought)
+        if text_fallback is not None and text_fallback["final_action"] == "hold":
             self.log(
-                "策略决策: 保持观望",
-                meta={"event": "decision", "action": "hold", "raw_thought": thought},
+                f"策略决策: {text_fallback['message']}",
+                meta={
+                    "event": "decision",
+                    "action": "hold",
+                    "raw_thought": thought,
+                    "fallback_mode": text_fallback["fallback_mode"],
+                },
             )
             self.record_simple_trace(
                 final_action="hold",
                 final_response=thought,
                 thought=thought,
+                extra={"fallback_mode": text_fallback["fallback_mode"]},
             )
             return
 
         decision = self._extract_submit_order_payload(thought)
         if decision is None:
+            if text_fallback is not None:
+                self.log(
+                    f"策略建议降级为只读输出: {text_fallback['message']}",
+                    meta={
+                        "event": "decision",
+                        "action": "advice_only",
+                        "raw_thought": thought,
+                        "fallback_mode": text_fallback["fallback_mode"],
+                    },
+                )
+                self.record_simple_trace(
+                    final_action="advice_only",
+                    final_response=thought,
+                    thought=thought,
+                    extra={
+                        "fallback_mode": text_fallback["fallback_mode"],
+                        "parsed_action": text_fallback.get("parsed_action"),
+                    },
+                )
+                return
             self.log(
                 "策略决策解析失败: 未找到有效的 submit_order 指令",
                 meta={
@@ -402,6 +429,50 @@ class StrategyAgent(ReActAgent):
         if not payload:
             return None
         return payload
+
+    def _classify_text_fallback(self, thought: str) -> Dict[str, Any] | None:
+        normalized = str(thought or "").strip()
+        if not normalized:
+            return None
+
+        hold_markers = (
+            "保持观望",
+            "观望",
+            "持有",
+            "不操作",
+            "继续观察",
+            "暂不交易",
+            "等待",
+        )
+        if any(marker in normalized for marker in hold_markers):
+            return {
+                "final_action": "hold",
+                "fallback_mode": "plain_text_hold",
+                "message": "纯文本观望/持有输出",
+            }
+
+        advice_match = re.search(r"建议\s*[:：]?\s*(买入|卖出|观望|持有|不操作)", normalized)
+        if advice_match is None:
+            return None
+
+        advice = advice_match.group(1)
+        if advice in {"观望", "持有", "不操作"}:
+            return {
+                "final_action": "hold",
+                "fallback_mode": "plain_text_hold",
+                "message": "建议模式中的观望/持有输出",
+            }
+
+        side = "buy" if advice == "买入" else "sell"
+        return {
+            "final_action": "advice_only",
+            "fallback_mode": "plain_text_advice",
+            "message": f"识别到纯文本{advice}建议，但未提供 submit_order 参数",
+            "parsed_action": {
+                "side": side,
+                "action_text": advice,
+            },
+        }
 
     def _normalize_order_decision(
         self, decision: Dict[str, Any]
