@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -160,7 +161,7 @@ class StartRequest(BaseModel):
     enable_evaluator_agent: bool = False
     enable_advisor_agent: bool = True
     llm_allow_live_trading: bool = True
-    llm_max_tool_calls: int = Field(default=3, ge=1, le=10)
+    llm_max_tool_calls: int = Field(default=5, ge=1, le=10)
 
 
 # ---------- FastAPI App ----------
@@ -215,6 +216,16 @@ state = SimState()
 class ConnectionManager:
     def __init__(self):
         self.connections: List[WebSocket] = []
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_lock = threading.Lock()
+
+    def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        with self._loop_lock:
+            self._loop = loop
+
+    def get_loop(self) -> asyncio.AbstractEventLoop | None:
+        with self._loop_lock:
+            return self._loop
 
     async def connect(self, ws: WebSocket):
         await ws.accept()
@@ -240,8 +251,47 @@ class ConnectionManager:
                     exc,
                 )
 
+    def broadcast_threadsafe(self, msg: dict) -> Future | None:
+        loop = self.get_loop()
+        if loop is None or loop.is_closed():
+            logger.warning(
+                "WebSocket broadcast skipped: message_type=%s step=%s reason=event_loop_unavailable",
+                msg.get("type"),
+                msg.get("step"),
+            )
+            return None
+        return asyncio.run_coroutine_threadsafe(self.broadcast(msg), loop)
+
 
 manager = ConnectionManager()
+
+
+def _dispatch_websocket_message(
+    msg: Dict[str, Any],
+    *,
+    wait: bool = False,
+    timeout_s: float = 1.0,
+) -> None:
+    future = manager.broadcast_threadsafe(msg)
+    if future is None or not wait:
+        return
+
+    try:
+        future.result(timeout=timeout_s)
+    except FutureTimeoutError:
+        logger.warning(
+            "WebSocket broadcast timed out: message_type=%s step=%s timeout_s=%.2f",
+            msg.get("type"),
+            msg.get("step"),
+            timeout_s,
+        )
+    except Exception as exc:
+        logger.warning(
+            "WebSocket broadcast scheduling failed: message_type=%s step=%s error=%s",
+            msg.get("type"),
+            msg.get("step"),
+            exc,
+        )
 
 
 # ---------- 仿真线程 ----------
@@ -510,7 +560,7 @@ def run_simulation(
                 state.advisor_history = list(advisor_history)
                 state.llm_status = dict(llm_status)
 
-            asyncio.run(manager.broadcast(tick))
+            _dispatch_websocket_message(tick)
             time.sleep(0.05)
     except Exception as exc:
         logger.exception(
@@ -524,14 +574,13 @@ def run_simulation(
                 **state.llm_status,
                 "reason": f"simulation_error:{exc}",
             }
-        asyncio.run(
-            manager.broadcast(
-                {
-                    "type": "error",
-                    "message": str(exc),
-                    "llm_status": dict(state.llm_status),
-                }
-            )
+        _dispatch_websocket_message(
+            {
+                "type": "error",
+                "message": str(exc),
+                "llm_status": dict(state.llm_status),
+            },
+            wait=True,
         )
         return
 
@@ -539,18 +588,22 @@ def run_simulation(
         state.active = False
 
     logger.info("Simulation thread completed: completed_step=%s", state.step)
-    asyncio.run(
-        manager.broadcast(
-            {
-                "type": "done",
-                "step": state.step,
-                "llm_status": dict(state.llm_status),
-            }
-        )
+    _dispatch_websocket_message(
+        {
+            "type": "done",
+            "step": state.step,
+            "llm_status": dict(state.llm_status),
+        },
+        wait=True,
     )
 
 
 # ---------- REST API ----------
+@app.on_event("startup")
+async def startup_event() -> None:
+    manager.set_loop(asyncio.get_running_loop())
+
+
 @app.post("/api/start")
 async def start_simulation(req: StartRequest):
     from src.agents.llm_factory import LLMConfig
@@ -633,11 +686,13 @@ async def get_status():
 # ---------- WebSocket ----------
 @app.websocket("/ws/sim")
 async def websocket_endpoint(ws: WebSocket):
+    manager.set_loop(asyncio.get_running_loop())
     await manager.connect(ws)
     try:
         with state._lock:
-            if state.active:
-                await ws.send_json(_state_payload())
+            initial_payload = _state_payload() if state.active else None
+        if initial_payload is not None:
+            await ws.send_json(initial_payload)
         while True:
             data = await ws.receive_text()
             if data == "ping":

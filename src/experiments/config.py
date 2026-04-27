@@ -19,7 +19,7 @@ class LLMExperimentConfig(BaseModel):
     enable_news_agent: bool = True
     enable_evaluator_agent: bool = False
     llm_allow_live_trading: bool = False
-    llm_max_tool_calls: int = Field(default=3, ge=1, le=10)
+    llm_max_tool_calls: int = Field(default=5, ge=1, le=10)
     fallback_mode: str = "error"
 
 

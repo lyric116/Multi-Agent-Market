@@ -7,6 +7,7 @@ from tests._dependency_stubs import install
 install()
 
 from src.agents.BaseAgent import BaseAgent
+from src.agents.tool.create_tools import create_all_tools
 from src.agents.tool.marketTools import (
     GetAccountTool,
     GetOrderStatusTool,
@@ -21,6 +22,11 @@ from src.market.models.order import OrderSide, OrderType
 class LoggingAgent(BaseAgent):
     def step(self) -> None:
         return None
+
+
+class DummyNewsGenerator:
+    def get_recent_news(self, n: int):
+        return []
 
 
 class Step3MarketToolsTests(unittest.TestCase):
@@ -156,6 +162,19 @@ class Step3MarketToolsTests(unittest.TestCase):
 
         self.assertEqual(agent.memory[-1]["meta"]["submit_result"]["order_id"], submit_result["order_id"])
         self.assertIn("account", agent.memory[-1]["meta"]["account_result"])
+
+    def test_create_all_tools_skips_memory_tools_without_store(self) -> None:
+        tools = create_all_tools(
+            exchange=self.exchange,
+            news_generator=DummyNewsGenerator(),
+            memory_store=None,
+            agent_id="buyer",
+        )
+
+        tool_names = [tool.name for tool in tools]
+        self.assertNotIn("read_memory", tool_names)
+        self.assertNotIn("write_memory", tool_names)
+        self.assertIn("submit_order", tool_names)
 
 
 if __name__ == "__main__":

@@ -123,7 +123,7 @@ const DEFAULT_CONFIG: StartConfig = {
   enable_evaluator_agent: false,
   enable_advisor_agent: true,
   llm_allow_live_trading: false,
-  llm_max_tool_calls: 3,
+  llm_max_tool_calls: 5,
 }
 
 function App() {
@@ -186,7 +186,7 @@ function App() {
 
   const syncStatus = useCallback(async () => {
     try {
-      const response = await fetch(`${API_BASE}/api/status`)
+      const response = await fetch(`${API_BASE}/api/status`, { cache: 'no-store' })
       if (!response.ok) return
       const data: StatusPayload = await response.json()
       setSimActive(data.active)

@@ -4,6 +4,10 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
+from tests._dependency_stubs import install
+
+install()
+
 from src.server import main as server_main
 
 
@@ -19,6 +23,20 @@ class DummyThread:
 
     def start(self) -> None:
         self.started = True
+
+
+class DummyFuture:
+    def __init__(self) -> None:
+        self.timeouts = []
+
+    def result(self, timeout=None):
+        self.timeouts.append(timeout)
+        return None
+
+
+class DummyLoop:
+    def is_closed(self) -> bool:
+        return False
 
 
 class Step6ServerApiTests(unittest.TestCase):
@@ -79,6 +97,28 @@ class Step6ServerApiTests(unittest.TestCase):
         self.assertEqual(start_config.llm_max_tool_calls, 4)
         self.assertTrue(response["llm_status"]["requested"])
         self.assertEqual(response["llm_status"], llm_status)
+
+    def test_connection_manager_uses_configured_event_loop(self) -> None:
+        manager = server_main.ConnectionManager()
+        loop = DummyLoop()
+        manager.set_loop(loop)
+
+        with patch("src.server.main.asyncio.run_coroutine_threadsafe", return_value="ok") as mock_run:
+            future = manager.broadcast_threadsafe({"type": "tick", "step": 9})
+
+        self.assertEqual(future, "ok")
+        coroutine, scheduled_loop = mock_run.call_args.args
+        self.assertIs(scheduled_loop, loop)
+        coroutine.close()
+
+    def test_dispatch_websocket_message_waits_when_requested(self) -> None:
+        future = DummyFuture()
+
+        with patch.object(server_main.manager, "broadcast_threadsafe", return_value=future) as mock_broadcast:
+            server_main._dispatch_websocket_message({"type": "done", "step": 12}, wait=True, timeout_s=2.5)
+
+        mock_broadcast.assert_called_once_with({"type": "done", "step": 12})
+        self.assertEqual(future.timeouts, [2.5])
 
 
 if __name__ == "__main__":

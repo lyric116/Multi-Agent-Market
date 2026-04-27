@@ -29,6 +29,21 @@ class FakeTool:
         return {"ok": True, "tool": self.name, "args": kwargs}
 
 
+class FakeSubmitOrderTool(FakeTool):
+    def _run(self, **kwargs):
+        self.calls.append(kwargs)
+        return {
+            "success": True,
+            "order_id": "order-123",
+            "symbol": kwargs.get("symbol"),
+            "side": kwargs.get("side"),
+            "order_type": kwargs.get("order_type"),
+            "quantity": kwargs.get("quantity"),
+            "price": kwargs.get("price"),
+            "num_trades": 0,
+        }
+
+
 class FakeLLM:
     def __init__(self, responses):
         self.responses = list(responses)
@@ -186,6 +201,46 @@ class Step4ReActToolCallTests(unittest.TestCase):
         self.assertEqual(trace["tool_calls"], [])
         self.assertEqual(trace["tool_results"], [])
         self.assertEqual(trace["final_response"], "保持观望")
+
+    def test_submit_order_tool_call_is_exposed_as_submit_action(self) -> None:
+        tool = FakeSubmitOrderTool("submit_order")
+        llm = FakeLLM(
+            [
+                FakeResponse(
+                    content="准备下单",
+                    tool_calls=[
+                        {
+                            "id": "submit-1",
+                            "name": "submit_order",
+                            "args": {
+                                "symbol": "AAPL",
+                                "side": "buy",
+                                "quantity": 10,
+                                "order_type": "limit",
+                                "price": 101.5,
+                            },
+                        }
+                    ],
+                ),
+                FakeResponse(content="订单已提交，继续观察成交情况"),
+            ]
+        )
+        agent = DemoReActAgent(
+            agent_id="react-6",
+            exchange=object(),
+            symbols=["AAPL"],
+            tools=[tool],
+            llm=llm,
+        )
+
+        agent.step()
+
+        trace = agent.get_last_trace()
+        self.assertEqual(trace["final_action"], "submit_order")
+        self.assertEqual(trace["order_id"], "order-123")
+        self.assertEqual(trace["num_trades"], 0)
+        self.assertEqual(trace["parsed_action"]["symbol"], "AAPL")
+        self.assertEqual(trace["parsed_action"]["side"], "buy")
 
 
 if __name__ == "__main__":

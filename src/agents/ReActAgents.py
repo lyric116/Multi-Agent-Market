@@ -145,12 +145,52 @@ class StrategyAgent(ReActAgent):
     def observe(self) -> Dict[str, Any]:
         """收集所有股票的行情数据和账户信息"""
         result = {}
+        market_tape = {}
+        market_signals = {}
         for symbol in self.symbols:
             try:
                 market = self.exchange.get_market_data(symbol)
                 result[symbol] = market
             except Exception:
                 result[symbol] = {}
+
+            try:
+                trades = self.exchange.get_trade_history(symbol=symbol)
+            except Exception:
+                trades = []
+
+            recent_trades = sorted(
+                trades,
+                key=lambda trade: getattr(trade, "timestamp", 0.0) or 0.0,
+            )[-5:]
+            tape = [
+                {
+                    "price": getattr(trade, "price", None),
+                    "quantity": getattr(trade, "quantity", None),
+                    "timestamp": getattr(trade, "timestamp", None),
+                }
+                for trade in recent_trades
+            ]
+            prices = [item["price"] for item in tape if item["price"] is not None]
+
+            signal: Dict[str, Any] = {
+                "num_recent_trades": len(tape),
+            }
+            if len(prices) >= 2 and prices[0]:
+                price_change = float(prices[-1]) - float(prices[0])
+                signal["price_change"] = price_change
+                signal["price_change_pct"] = price_change / float(prices[0])
+                if price_change > 0:
+                    signal["short_term_direction"] = "up"
+                elif price_change < 0:
+                    signal["short_term_direction"] = "down"
+                else:
+                    signal["short_term_direction"] = "flat"
+            else:
+                signal["short_term_direction"] = "flat"
+
+            market_tape[symbol] = tape
+            market_signals[symbol] = signal
 
         try:
             account = self.exchange.get_account(self.agent_id)
@@ -167,6 +207,8 @@ class StrategyAgent(ReActAgent):
 
         return {
             "market_data": result,
+            "market_tape": market_tape,
+            "market_signals": market_signals,
             "account": account,
             "recent_memory": recent_mem,
         }
@@ -174,21 +216,24 @@ class StrategyAgent(ReActAgent):
     def think(self, observation: Dict[str, Any]) -> str:
         """让 LLM 基于行情和账户信息生成交易决策"""
         market_data_str = json.dumps(observation.get("market_data", {}), indent=2, default=str)
+        market_tape_str = json.dumps(observation.get("market_tape", {}), indent=2, default=str)
+        market_signals_str = json.dumps(observation.get("market_signals", {}), indent=2, default=str)
         account_str = json.dumps(observation.get("account", {}), default=str)
         memory_str = json.dumps(observation.get("recent_memory", []), default=str)
 
         if self.allow_live_trading:
             system_prompt = (
-                "你是一个严格的量化交易策略师。你必须基于客观的市场数据做出决策。\n"
+                "你是一个执行型量化交易策略师。你必须基于客观市场数据做出可执行决策，而不是机械观望。\n"
                 "决策规则：\n"
-                "1. 只有在中长期趋势明确时才能买入/卖出，避免频繁交易\n"
-                "2. 单笔订单数量不超过50股\n"
-                "3. 现金余额必须足以覆盖买入成本\n"
-                "4. 持仓不能超过200股/标的\n"
-                "5. 无明确机会时应持有（不操作）\n"
-                "当需要下单时，请按以下格式调用 submit_order 工具：\n"
+                "1. 可以基于短线动量、盘口失衡、新闻冲击或仓位再平衡做交易，不要求必须先等到中长期趋势完全明确\n"
+                "2. 如果调用研究类工具，最多使用2个；研究完成后必须二选一：调用 submit_order，或明确回复“保持观望”\n"
+                "3. 单笔订单数量控制在1到20股，买入前确认现金充足，卖出前确认已有对应持仓\n"
+                "4. 限价买单优先贴近 best_ask，限价卖单优先贴近 best_bid；若价差过大且没有强信号，则观望\n"
+                "5. 不要为了记录总结而调用无关工具；没有清晰优势时才保持观望\n"
+                "当需要下单时，必须直接调用 submit_order 工具，不要只给文字建议：\n"
                 '{"name": "submit_order", "parameters": {"symbol": "AAPL", "side": "buy", "quantity": 10, "order_type": "limit", "price": 150.0}}\n'
-                "不需要下单时，回复：保持观望\n"
+                "不需要下单时，直接回复：保持观望\n"
+                "不要输出长篇分析；如果不交易，只输出“保持观望”四个字。\n"
                 "请用中文回答。"
             )
         else:
@@ -196,11 +241,14 @@ class StrategyAgent(ReActAgent):
                 "你是一个严格的量化交易策略师，但当前处于只读建议模式。\n"
                 "你不能真实下单，也不能调用 submit_order。\n"
                 "请只基于客观市场数据给出简短建议，格式：建议：[买入/卖出/观望]，理由：xxx\n"
+                "不要输出长篇分析。\n"
                 "请用中文回答。"
             )
         user_prompt = (
             f"当前账户：\n{account_str}\n\n"
             f"行情数据：\n{market_data_str}\n\n"
+            f"最近市场成交带：\n{market_tape_str}\n\n"
+            f"短线信号摘要：\n{market_signals_str}\n\n"
             f"最近记忆：\n{memory_str}\n\n"
             "请做出交易决策。"
         )
@@ -224,6 +272,7 @@ class StrategyAgent(ReActAgent):
         """解析 LLM 输出，调用 submit_order"""
         if self._extract_tool_calls(getattr(self, "_last_llm_response", None)):
             super().act(thought)
+            self._postprocess_tool_trace()
             return
 
         if not thought:
@@ -415,6 +464,23 @@ class StrategyAgent(ReActAgent):
                     }
                 },
             )
+
+    def _postprocess_tool_trace(self) -> None:
+        trace = self.get_last_trace()
+        if not trace or trace.get("final_action") != "respond":
+            return
+
+        final_response = str(trace.get("final_response") or "")
+        text_fallback = self._classify_text_fallback(final_response)
+        if text_fallback is None:
+            return
+
+        updated_trace = dict(trace)
+        updated_trace["final_action"] = text_fallback["final_action"]
+        updated_trace["fallback_mode"] = text_fallback["fallback_mode"]
+        if text_fallback.get("parsed_action") is not None:
+            updated_trace["parsed_action"] = text_fallback["parsed_action"]
+        self._record_trace(updated_trace)
 
     def _extract_submit_order_payload(self, thought: str) -> Dict[str, Any] | None:
         """从文本中提取 submit_order 的参数。"""

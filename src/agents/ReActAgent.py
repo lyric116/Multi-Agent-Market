@@ -219,6 +219,9 @@ class ReActAgent(BaseAgent):
             if not tool_calls:
                 trace["final_response"] = current_response.content or thought
                 trace["final_action"] = "respond"
+                trade_fields = self._derive_trade_trace_fields(trace)
+                if trade_fields:
+                    trace.update(trade_fields)
                 self._last_llm_response = current_response
                 self._last_messages = list(messages)
                 self._record_trace(trace)
@@ -350,6 +353,59 @@ class ReActAgent(BaseAgent):
             tool_call_id=tool_call.get("id"),
             name=tool_call.get("name"),
         )
+
+    def _derive_trade_trace_fields(
+        self, trace: Dict[str, Any]
+    ) -> Dict[str, Any] | None:
+        submit_attempt: Dict[str, Any] | None = None
+
+        for result in trace.get("tool_results", []):
+            if result.get("tool_name") != "submit_order":
+                continue
+
+            submit_attempt = result
+            tool_args = result.get("args") or {}
+            tool_result = result.get("result")
+            payload = tool_result if isinstance(tool_result, dict) else {}
+            if not (result.get("success") and payload.get("success")):
+                continue
+
+            return {
+                "final_action": "submit_order",
+                "parsed_action": {
+                    "symbol": payload.get("symbol") or tool_args.get("symbol"),
+                    "side": payload.get("side") or tool_args.get("side"),
+                    "order_type": payload.get("order_type") or tool_args.get("order_type"),
+                    "quantity": payload.get("quantity") or tool_args.get("quantity"),
+                    "price": payload.get("price"),
+                },
+                "order_id": payload.get("order_id"),
+                "num_trades": payload.get("num_trades"),
+            }
+
+        if submit_attempt is None:
+            return None
+
+        tool_args = submit_attempt.get("args") or {}
+        tool_result = submit_attempt.get("result")
+        payload = tool_result if isinstance(tool_result, dict) else {}
+        error = (
+            payload.get("reject_reason")
+            or payload.get("error")
+            or submit_attempt.get("error")
+            or "submit_order_failed"
+        )
+        return {
+            "final_action": "order_error",
+            "parsed_action": {
+                "symbol": payload.get("symbol") or tool_args.get("symbol"),
+                "side": payload.get("side") or tool_args.get("side"),
+                "order_type": payload.get("order_type") or tool_args.get("order_type"),
+                "quantity": payload.get("quantity") or tool_args.get("quantity"),
+                "price": payload.get("price", tool_args.get("price")),
+            },
+            "errors": [*trace.get("errors", []), str(error)],
+        }
 
     def _record_trace(self, trace: Dict[str, Any]) -> None:
         self._last_trace = trace

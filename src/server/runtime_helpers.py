@@ -12,7 +12,7 @@ class LLMStartConfig:
     enable_evaluator_agent: bool = False
     enable_advisor_agent: bool = True
     llm_allow_live_trading: bool = True
-    llm_max_tool_calls: int = 3
+    llm_max_tool_calls: int = 5
 
     @classmethod
     def from_request(cls, request: Any) -> "LLMStartConfig":
@@ -29,7 +29,7 @@ class LLMStartConfig:
             llm_allow_live_trading=bool(
                 getattr(request, "llm_allow_live_trading", True)
             ),
-            llm_max_tool_calls=max(1, int(getattr(request, "llm_max_tool_calls", 3))),
+            llm_max_tool_calls=max(1, int(getattr(request, "llm_max_tool_calls", 5))),
         )
 
 

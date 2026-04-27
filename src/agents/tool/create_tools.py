@@ -37,13 +37,14 @@ def create_all_tools(
     if news_generator:
         tools.extend(create_news_tools(news_generator=news_generator))
 
-    # 记忆工具
-    tools.extend(
-        create_memory_tools(
-            memory_store=memory_store,
-            default_agent_id=agent_id,
-            current_step_getter=current_step_getter,
+    # 记忆工具仅在有可用存储时启用，避免暴露永远失败的工具。
+    if memory_store is not None:
+        tools.extend(
+            create_memory_tools(
+                memory_store=memory_store,
+                default_agent_id=agent_id,
+                current_step_getter=current_step_getter,
+            )
         )
-    )
 
     return tools

@@ -113,3 +113,80 @@ def install() -> None:
         pandas = types.ModuleType("pandas")
         pandas.DataFrame = object
         sys.modules["pandas"] = pandas
+
+    if "dotenv" not in sys.modules:
+        dotenv = types.ModuleType("dotenv")
+        dotenv.load_dotenv = lambda *args, **kwargs: None
+        sys.modules["dotenv"] = dotenv
+
+    if "fastapi" not in sys.modules:
+        fastapi = types.ModuleType("fastapi")
+        middleware_module = types.ModuleType("fastapi.middleware")
+        cors_module = types.ModuleType("fastapi.middleware.cors")
+
+        class HTTPException(Exception):
+            def __init__(self, status_code: int, detail: str):
+                super().__init__(detail)
+                self.status_code = status_code
+                self.detail = detail
+
+        class WebSocketDisconnect(Exception):
+            pass
+
+        class WebSocket:
+            async def accept(self):
+                return None
+
+            async def send_json(self, payload):
+                return payload
+
+            async def send_text(self, payload):
+                return payload
+
+            async def receive_text(self):
+                return "ping"
+
+        class FastAPI:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def add_middleware(self, *args, **kwargs):
+                return None
+
+            def post(self, *args, **kwargs):
+                def decorator(func):
+                    return func
+
+                return decorator
+
+            def get(self, *args, **kwargs):
+                def decorator(func):
+                    return func
+
+                return decorator
+
+            def websocket(self, *args, **kwargs):
+                def decorator(func):
+                    return func
+
+                return decorator
+
+            def on_event(self, *args, **kwargs):
+                def decorator(func):
+                    return func
+
+                return decorator
+
+        class CORSMiddleware:
+            pass
+
+        fastapi.FastAPI = FastAPI
+        fastapi.HTTPException = HTTPException
+        fastapi.WebSocket = WebSocket
+        fastapi.WebSocketDisconnect = WebSocketDisconnect
+        cors_module.CORSMiddleware = CORSMiddleware
+        middleware_module.cors = cors_module
+        fastapi.middleware = middleware_module
+        sys.modules["fastapi"] = fastapi
+        sys.modules["fastapi.middleware"] = middleware_module
+        sys.modules["fastapi.middleware.cors"] = cors_module
