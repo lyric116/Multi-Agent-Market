@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from ..data.pipeline import DataFeed
 from .event_hub import EV_NEWS
@@ -25,6 +25,7 @@ class Simulation:
         async_mode: bool = False,
         queue_size: int = 4096,
         news_generator: Optional[Any] = None,
+        runtime_status_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         self.exchange = exchange
         self.symbols = symbols
@@ -35,6 +36,7 @@ class Simulation:
         self.exchange.set_hub(self.hub)
         self.exchange.start_order_consumer()
         self.news_generator = news_generator
+        self.runtime_status_callback = runtime_status_callback
 
         self._own_dispatch = async_mode
         self.dispatch = (
@@ -59,6 +61,19 @@ class Simulation:
         self._recv: Dict[str, Dict[str, Optional[str]]] = {}
         self._recv_src: Dict[str, str] = {}
         self._last_trade_ts: Optional[float] = None
+
+    def _emit_runtime_status(self, event: str, **payload: Any) -> None:
+        callback = getattr(self, "runtime_status_callback", None)
+        if not callable(callback):
+            return
+        try:
+            callback({"event": event, **payload})
+        except Exception:
+            logger.debug(
+                "Simulation runtime status callback failed: event=%s",
+                event,
+                exc_info=True,
+            )
 
     def on(self, ev: str, fn, *, name: Optional[str] = None) -> str:
         if self.dispatch:
@@ -152,6 +167,12 @@ class Simulation:
             self.exchange.current_time,
             len(self.agents),
         )
+        self._emit_runtime_status(
+            "simulation_step_started",
+            step=next_step,
+            exchange_time=self.exchange.current_time,
+            agent_count=len(self.agents),
+        )
 
         if self.data_feed:
             try:
@@ -189,9 +210,22 @@ class Simulation:
                     agent_id,
                     agent_type,
                 )
+                self._emit_runtime_status(
+                    "agent_step_started",
+                    step=next_step,
+                    agent_id=agent_id,
+                    agent_type=agent_type,
+                )
                 try:
                     agent.step()
                 except Exception as exc:
+                    self._emit_runtime_status(
+                        "agent_step_failed",
+                        step=next_step,
+                        agent_id=agent_id,
+                        agent_type=agent_type,
+                        error=str(exc),
+                    )
                     logger.exception(
                         "Agent step failed: step=%s agent=%s type=%s error=%s",
                         next_step,
@@ -200,12 +234,20 @@ class Simulation:
                         exc,
                     )
                 else:
+                    elapsed_s = time.perf_counter() - agent_started_at
+                    self._emit_runtime_status(
+                        "agent_step_finished",
+                        step=next_step,
+                        agent_id=agent_id,
+                        agent_type=agent_type,
+                        elapsed_s=round(elapsed_s, 3),
+                    )
                     logger.info(
                         "Agent step finished: step=%s agent=%s type=%s elapsed_s=%.3f",
                         next_step,
                         agent_id,
                         agent_type,
-                        time.perf_counter() - agent_started_at,
+                        elapsed_s,
                     )
 
         if not advanced:
@@ -229,6 +271,13 @@ class Simulation:
             stats["elapsed_time"],
             advanced,
             sorted(stats["prices"].keys()),
+        )
+        self._emit_runtime_status(
+            "simulation_step_finished",
+            step=self.current_step,
+            elapsed_s=round(stats["elapsed_time"], 3),
+            advanced=advanced,
+            price_count=len(stats["prices"]),
         )
         return stats
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import time
 from abc import abstractmethod
-from typing import Any, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
@@ -50,6 +50,7 @@ class ReActAgent(BaseAgent):
         max_tool_calls: int = 3,
         llm: Optional[Any] = None,
         llm_config: Optional[LLMConfig] = None,
+        runtime_status_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         """
         初始化 ReAct Agent
@@ -67,6 +68,7 @@ class ReActAgent(BaseAgent):
             max_tool_calls: 单轮 ReAct 最多执行的工具调用次数
             llm: 可直接注入的 LangChain chat model
             llm_config: 通用 LLM 配置
+            runtime_status_callback: 运行时状态回调（可选）
         """
         super().__init__(agent_id, exchange, symbols, memory_store)
         self.model_provider = model_provider
@@ -102,9 +104,40 @@ class ReActAgent(BaseAgent):
         self._last_messages: List[Any] = []
         self._last_llm_response: Optional[Any] = None
         self._last_trace: Dict[str, Any] = {}
+        self.runtime_status_callback = runtime_status_callback
+
+    def _emit_runtime_status(self, event: str, **payload: Any) -> None:
+        callback = getattr(self, "runtime_status_callback", None)
+        if not callable(callback):
+            return
+
+        try:
+            callback(
+                {
+                    "event": event,
+                    "step": self.step_count,
+                    "agent_id": self.agent_id,
+                    "agent_type": self.__class__.__name__,
+                    "provider": self.model_provider,
+                    "model_name": self.model_name,
+                    **payload,
+                }
+            )
+        except Exception:
+            logger.debug(
+                "Runtime status callback failed: agent=%s event=%s",
+                self.agent_id,
+                event,
+                exc_info=True,
+            )
 
     def _invoke_llm(self, messages: List[Any], *, phase: str) -> Any:
         started_at = time.perf_counter()
+        self._emit_runtime_status(
+            "llm_started",
+            phase=phase,
+            messages=len(messages),
+        )
         logger.info(
             "LLM invoke started: agent=%s step=%s phase=%s provider=%s model=%s messages=%s",
             self.agent_id,
@@ -117,6 +150,12 @@ class ReActAgent(BaseAgent):
         try:
             response = self.llm_with_tools.invoke(messages)
         except Exception as exc:
+            self._emit_runtime_status(
+                "llm_failed",
+                phase=phase,
+                elapsed_s=round(time.perf_counter() - started_at, 3),
+                error=str(exc),
+            )
             logger.exception(
                 "LLM invoke failed: agent=%s step=%s phase=%s provider=%s model=%s elapsed_s=%.3f error=%s",
                 self.agent_id,
@@ -131,6 +170,13 @@ class ReActAgent(BaseAgent):
 
         content = getattr(response, "content", "")
         content_chars = len(content) if isinstance(content, str) else len(str(content or ""))
+        self._emit_runtime_status(
+            "llm_finished",
+            phase=phase,
+            elapsed_s=round(time.perf_counter() - started_at, 3),
+            tool_calls=len(self._extract_tool_calls(response)),
+            content_chars=content_chars,
+        )
         logger.info(
             "LLM invoke finished: agent=%s step=%s phase=%s elapsed_s=%.3f tool_calls=%s content_chars=%s",
             self.agent_id,

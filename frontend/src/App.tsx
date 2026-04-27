@@ -16,6 +16,28 @@ export interface LLMStatus {
   reason: string | null
 }
 
+export interface RuntimeStatus {
+  state: string
+  stage: string
+  total_steps: number | null
+  current_step: number
+  completed_step: number
+  agent_id: string | null
+  agent_type: string | null
+  llm_phase: string | null
+  provider: string | null
+  model_name: string | null
+  message: string | null
+  last_event: string | null
+  details: Record<string, unknown>
+  phase_started_at: number
+  updated_at: number
+  heartbeat_at: number
+  phase_elapsed_s: number
+  update_age_s: number
+  heartbeat_age_s: number
+}
+
 export interface AgentTrace {
   tick: number
   trace_step?: number
@@ -80,6 +102,7 @@ export interface TickData {
   advisor_cards: AdvisorCard[]
   advisor_history: AdvisorCard[]
   llm_status: LLMStatus
+  runtime_status: RuntimeStatus
 }
 
 interface StatusPayload extends TickData {
@@ -109,6 +132,27 @@ const DEFAULT_LLM_STATUS: LLMStatus = {
   provider: '',
   model_name: null,
   reason: null,
+}
+const DEFAULT_RUNTIME_STATUS: RuntimeStatus = {
+  state: 'idle',
+  stage: 'idle',
+  total_steps: null,
+  current_step: 0,
+  completed_step: 0,
+  agent_id: null,
+  agent_type: null,
+  llm_phase: null,
+  provider: null,
+  model_name: null,
+  message: null,
+  last_event: null,
+  details: {},
+  phase_started_at: 0,
+  updated_at: 0,
+  heartbeat_at: 0,
+  phase_elapsed_s: 0,
+  update_age_s: 0,
+  heartbeat_age_s: 0,
 }
 const RECONNECT_DELAY_MS = 2000
 const STATUS_POLL_INTERVAL_MS = 5000
@@ -140,6 +184,7 @@ function App() {
   const [advisorCards, setAdvisorCards] = useState<AdvisorCard[]>([])
   const [advisorHistory, setAdvisorHistory] = useState<AdvisorCard[]>([])
   const [llmStatus, setLlmStatus] = useState<LLMStatus>(DEFAULT_LLM_STATUS)
+  const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus>(DEFAULT_RUNTIME_STATUS)
   const wsRef = useRef<WebSocket | null>(null)
   const reconnectTimerRef = useRef<number | null>(null)
   const pingTimerRef = useRef<number | null>(null)
@@ -168,6 +213,7 @@ function App() {
     setAdvisorCards(data.advisor_cards ?? [])
     setAdvisorHistory(data.advisor_history ?? [])
     setLlmStatus(data.llm_status ?? DEFAULT_LLM_STATUS)
+    setRuntimeStatus(data.runtime_status ?? DEFAULT_RUNTIME_STATUS)
   }, [])
 
   const clearReconnectTimer = useCallback(() => {
@@ -203,6 +249,7 @@ function App() {
         advisor_cards: data.advisor_cards ?? [],
         advisor_history: data.advisor_history ?? [],
         llm_status: data.llm_status ?? DEFAULT_LLM_STATUS,
+        runtime_status: data.runtime_status ?? DEFAULT_RUNTIME_STATUS,
       })
     } catch {
       // 网络抖动时由下一次轮询或重连兜底
@@ -260,16 +307,18 @@ function App() {
 
     ws.onmessage = (event) => {
       if (event.data === 'pong') return
-      const data = JSON.parse(event.data) as TickData | { type: string; llm_status?: LLMStatus }
+      const data = JSON.parse(event.data) as TickData | { type: string; llm_status?: LLMStatus; runtime_status?: RuntimeStatus }
       if (data.type === 'done') {
         setSimActive(false)
         if (data.llm_status) setLlmStatus(data.llm_status)
+        if (data.runtime_status) setRuntimeStatus(data.runtime_status)
         void syncStatus()
         return
       }
       if (data.type === 'error') {
         setSimActive(false)
         if (data.llm_status) setLlmStatus(data.llm_status)
+        if (data.runtime_status) setRuntimeStatus(data.runtime_status)
         void syncStatus()
         return
       }
@@ -314,6 +363,7 @@ function App() {
     setAdvisorCards([])
     setAdvisorHistory([])
     setTick(null)
+    setRuntimeStatus(DEFAULT_RUNTIME_STATUS)
     const response = await fetch(`${API_BASE}/api/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -321,6 +371,7 @@ function App() {
     })
     const payload = await response.json()
     setLlmStatus(payload.llm_status ?? DEFAULT_LLM_STATUS)
+    setRuntimeStatus(payload.runtime_status ?? DEFAULT_RUNTIME_STATUS)
     setSimActive(true)
     setSimPaused(false)
     connectWS()
@@ -345,7 +396,7 @@ function App() {
           <span className="header-sub">多智能体仿真系统</span>
         </div>
         <div className="header-right">
-          <ConnectionStatus connected={wsConnected} step={tick?.step ?? 0} />
+          <ConnectionStatus connected={wsConnected} step={tick?.step ?? 0} runtimeStatus={runtimeStatus} />
           <ControlButtons
             active={simActive}
             paused={simPaused}

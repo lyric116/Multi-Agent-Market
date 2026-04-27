@@ -242,6 +242,25 @@ class Step4ReActToolCallTests(unittest.TestCase):
         self.assertEqual(trace["parsed_action"]["symbol"], "AAPL")
         self.assertEqual(trace["parsed_action"]["side"], "buy")
 
+    def test_runtime_status_callback_receives_llm_phase_events(self) -> None:
+        events = []
+        llm = FakeLLM([FakeResponse(content="保持观望")])
+        agent = DemoReActAgent(
+            agent_id="react-7",
+            exchange=object(),
+            symbols=["AAPL"],
+            tools=[],
+            llm=llm,
+            runtime_status_callback=events.append,
+        )
+
+        agent.step()
+
+        self.assertEqual([event["event"] for event in events], ["llm_started", "llm_finished"])
+        self.assertEqual(events[0]["phase"], "initial_think")
+        self.assertEqual(events[0]["agent_id"], "react-7")
+        self.assertEqual(events[1]["phase"], "initial_think")
+
 
 if __name__ == "__main__":
     unittest.main()

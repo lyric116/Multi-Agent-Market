@@ -4,12 +4,15 @@ import unittest
 
 from src.server.runtime_helpers import (
     LLMStartConfig,
+    RuntimeStatusTracker,
     apply_trace_runtime_status,
     build_llm_status,
+    build_runtime_status,
     build_tick_payload,
     extract_advisor_cards,
     extract_agent_traces,
     filter_live_trading_tools,
+    format_runtime_status,
 )
 
 
@@ -101,6 +104,14 @@ class RuntimeHelpersTests(unittest.TestCase):
             advisor_cards=[{"symbol": "AAPL", "action": "观望"}],
             advisor_history=[{"symbol": "AAPL", "action": "观望", "updated_step": 3}],
             llm_status=llm_status,
+            runtime_status=build_runtime_status(
+                state="running",
+                stage="llm",
+                current_step=3,
+                completed_step=2,
+                agent_id="strategy-1",
+                llm_phase="strategy_think",
+            ),
         )
 
         self.assertTrue(payload["llm_status"]["enabled"])
@@ -108,6 +119,7 @@ class RuntimeHelpersTests(unittest.TestCase):
         self.assertEqual(payload["advisor_cards"][0]["symbol"], "AAPL")
         self.assertEqual(payload["advisor_history"][0]["updated_step"], 3)
         self.assertEqual(payload["step"], 3)
+        self.assertEqual(payload["runtime_status"]["llm_phase"], "strategy_think")
 
     def test_extract_advisor_cards_flattens_latest_cards(self) -> None:
         class AdvisorStub:
@@ -140,6 +152,34 @@ class RuntimeHelpersTests(unittest.TestCase):
         )
 
         self.assertEqual(updated["reason"], "LLM error: 429 overloaded")
+
+    def test_runtime_status_tracker_and_formatter_expose_active_phase(self) -> None:
+        tracker = RuntimeStatusTracker(total_steps=12)
+        tracker.update(
+            state="running",
+            stage="llm",
+            current_step=5,
+            completed_step=4,
+            agent_id="news-agent-1",
+            agent_type="NewsAgent",
+            llm_phase="news_think",
+            provider="openai_compatible",
+            model_name="GLM-5",
+            message="llm_invoke_started",
+            last_event="llm_started",
+            details={"messages": 2},
+        )
+
+        snapshot = tracker.heartbeat()
+        formatted = format_runtime_status(snapshot)
+
+        self.assertEqual(snapshot["state"], "running")
+        self.assertEqual(snapshot["stage"], "llm")
+        self.assertEqual(snapshot["current_step"], 5)
+        self.assertEqual(snapshot["agent_id"], "news-agent-1")
+        self.assertEqual(snapshot["llm_phase"], "news_think")
+        self.assertIn("news-agent-1", formatted)
+        self.assertIn("news_think", formatted)
 
 
 if __name__ == "__main__":

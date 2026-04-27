@@ -42,3 +42,14 @@
   font-weight: 400;
   margin-left: 4px;
 }
+
+.status-runtime {
+  color: var(--color-text-dim);
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

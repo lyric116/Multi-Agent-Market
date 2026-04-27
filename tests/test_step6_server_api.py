@@ -88,6 +88,14 @@ class Step6ServerApiTests(unittest.TestCase):
             server_main.state.advisor_cards = [{"symbol": "AAPL", "action": "观望"}]
             server_main.state.advisor_history = [{"symbol": "AAPL", "updated_step": 7}]
             server_main.state.llm_status = {"requested": True, "enabled": False}
+            server_main.state.runtime_status = {
+                "state": "running",
+                "stage": "llm",
+                "current_step": 8,
+                "completed_step": 7,
+                "agent_id": "news-agent-1",
+                "llm_phase": "news_think",
+            }
 
         payload = asyncio.run(server_main.get_status())
 
@@ -97,6 +105,8 @@ class Step6ServerApiTests(unittest.TestCase):
         self.assertEqual(payload["advisor_cards"][0]["symbol"], "AAPL")
         self.assertEqual(payload["advisor_history"][0]["updated_step"], 7)
         self.assertTrue(payload["llm_status"]["requested"])
+        self.assertEqual(payload["runtime_status"]["stage"], "llm")
+        self.assertEqual(payload["runtime_status"]["agent_id"], "news-agent-1")
 
     def test_start_simulation_passes_llm_config_to_worker(self) -> None:
         req = server_main.StartRequest(
@@ -130,6 +140,8 @@ class Step6ServerApiTests(unittest.TestCase):
         self.assertEqual(start_config.llm_max_tool_calls, 4)
         self.assertTrue(response["llm_status"]["requested"])
         self.assertEqual(response["llm_status"], llm_status)
+        self.assertEqual(response["runtime_status"]["stage"], "bootstrapping")
+        self.assertEqual(response["runtime_status"]["total_steps"], 5)
 
     def test_connection_manager_uses_configured_event_loop(self) -> None:
         manager = server_main.ConnectionManager()

@@ -10,6 +10,7 @@ FastAPI 后端 — 仿真 WebSocket 实时推送
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import time
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
@@ -25,12 +26,15 @@ from pydantic import BaseModel, Field
 from ..utils.logger import setup_logger
 from .runtime_helpers import (
     LLMStartConfig,
+    RuntimeStatusTracker,
     apply_trace_runtime_status,
     build_llm_status,
+    build_runtime_status,
     build_tick_payload,
     extract_advisor_cards,
     extract_agent_traces,
     filter_live_trading_tools,
+    format_runtime_status,
 )
 
 # 加载 .env（从 src/server/.env 向上两级找到项目根）
@@ -99,6 +103,20 @@ def _default_llm_status() -> Dict[str, Any]:
     )
 
 
+def _default_runtime_status() -> Dict[str, Any]:
+    return build_runtime_status()
+
+
+def _coerce_positive_float(raw: str | None, default: float) -> float:
+    if raw in (None, ""):
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
 def _collect_recent_news(news_generator: Any, symbols: List[str]) -> List[Dict[str, Any]]:
     news_items: List[Dict[str, Any]] = []
     if not getattr(news_generator, "news_history", None):
@@ -164,6 +182,7 @@ def _state_payload() -> Dict[str, Any]:
         "advisor_cards": state.advisor_cards,
         "advisor_history": state.advisor_history,
         "llm_status": state.llm_status,
+        "runtime_status": state.runtime_status,
     }
 
 
@@ -238,6 +257,7 @@ class SimState:
         self.advisor_cards: List[Dict[str, Any]] = []
         self.advisor_history: List[Dict[str, Any]] = []
         self.llm_status: Dict[str, Any] = _default_llm_status()
+        self.runtime_status: Dict[str, Any] = _default_runtime_status()
         self._lock = threading.Lock()
 
     def reset(self):
@@ -254,6 +274,7 @@ class SimState:
             self.advisor_cards = []
             self.advisor_history = []
             self.llm_status = _default_llm_status()
+            self.runtime_status = _default_runtime_status()
 
 
 state = SimState()
@@ -430,6 +451,269 @@ def run_simulation(
     trace_history: List[Dict[str, Any]] = []
     advisor_history: List[Dict[str, Any]] = []
     pause_logged = False
+    runtime_tracker = RuntimeStatusTracker(total_steps=steps)
+    heartbeat_interval_s = _coerce_positive_float(
+        os.getenv("APP_RUNTIME_HEARTBEAT_INTERVAL_S"), 10.0
+    )
+    stall_warning_s = _coerce_positive_float(
+        os.getenv("APP_RUNTIME_STALL_WARNING_S"), 30.0
+    )
+    heartbeat_stop = threading.Event()
+
+    def sync_runtime_status(*, heartbeat: bool = False) -> Dict[str, Any]:
+        snapshot = runtime_tracker.heartbeat() if heartbeat else runtime_tracker.snapshot()
+        with state._lock:
+            state.runtime_status = dict(snapshot)
+        return snapshot
+
+    def log_runtime_heartbeat(snapshot: Dict[str, Any]) -> None:
+        phase_elapsed_s = float(snapshot.get("phase_elapsed_s") or 0.0)
+        should_warn = (
+            snapshot.get("stage") not in {"idle", "paused", "completed", "error"}
+            and phase_elapsed_s >= stall_warning_s
+        )
+        log_fn = logger.warning if should_warn else logger.info
+        prefix = "Runtime heartbeat stalled" if should_warn else "Runtime heartbeat"
+        log_fn("%s: %s", prefix, format_runtime_status(snapshot))
+
+    def runtime_watchdog_loop() -> None:
+        while not heartbeat_stop.wait(heartbeat_interval_s):
+            log_runtime_heartbeat(sync_runtime_status(heartbeat=True))
+
+    def on_simulation_runtime_event(event: Dict[str, Any]) -> None:
+        event_name = str(event.get("event") or "")
+        step = int(event.get("step") or 0)
+        if event_name == "simulation_step_started":
+            runtime_tracker.update(
+                state="running",
+                stage="step",
+                current_step=step,
+                completed_step=max(0, step - 1),
+                agent_id=None,
+                agent_type=None,
+                llm_phase=None,
+                provider=None,
+                model_name=None,
+                message="simulation_step_started",
+                last_event=event_name,
+                details={
+                    "exchange_time": event.get("exchange_time"),
+                    "agent_count": event.get("agent_count"),
+                },
+            )
+        elif event_name == "agent_step_started":
+            runtime_tracker.update(
+                state="running",
+                stage="agent",
+                current_step=step,
+                agent_id=event.get("agent_id"),
+                agent_type=event.get("agent_type"),
+                llm_phase=None,
+                provider=None,
+                model_name=None,
+                message="agent_step_started",
+                last_event=event_name,
+                details={},
+            )
+        elif event_name == "agent_step_finished":
+            runtime_tracker.update(
+                state="running",
+                stage="step",
+                current_step=step,
+                agent_id=None,
+                agent_type=None,
+                llm_phase=None,
+                provider=None,
+                model_name=None,
+                message="agent_step_finished",
+                last_event=event_name,
+                details={
+                    "finished_agent_id": event.get("agent_id"),
+                    "finished_agent_type": event.get("agent_type"),
+                    "elapsed_s": event.get("elapsed_s"),
+                },
+            )
+        elif event_name == "agent_step_failed":
+            runtime_tracker.update(
+                state="running",
+                stage="agent",
+                current_step=step,
+                agent_id=event.get("agent_id"),
+                agent_type=event.get("agent_type"),
+                llm_phase=None,
+                provider=None,
+                model_name=None,
+                message="agent_step_failed",
+                last_event=event_name,
+                details={"error": event.get("error")},
+            )
+        elif event_name == "simulation_step_finished":
+            runtime_tracker.update(
+                state="running",
+                stage="step",
+                current_step=step,
+                completed_step=step,
+                agent_id=None,
+                agent_type=None,
+                llm_phase=None,
+                provider=None,
+                model_name=None,
+                message="simulation_step_finished",
+                last_event=event_name,
+                details={
+                    "elapsed_s": event.get("elapsed_s"),
+                    "advanced": event.get("advanced"),
+                    "price_count": event.get("price_count"),
+                },
+            )
+        if event_name:
+            sync_runtime_status()
+
+    def on_llm_runtime_event(event: Dict[str, Any]) -> None:
+        event_name = str(event.get("event") or "")
+        step = int(event.get("step") or 0)
+        if event_name == "llm_started":
+            runtime_tracker.update(
+                state="running",
+                stage="llm",
+                current_step=step,
+                agent_id=event.get("agent_id"),
+                agent_type=event.get("agent_type"),
+                llm_phase=event.get("phase"),
+                provider=event.get("provider"),
+                model_name=event.get("model_name"),
+                message="llm_invoke_started",
+                last_event=event_name,
+                details={"messages": event.get("messages")},
+            )
+        elif event_name == "llm_finished":
+            runtime_tracker.update(
+                state="running",
+                stage="agent",
+                current_step=step,
+                agent_id=event.get("agent_id"),
+                agent_type=event.get("agent_type"),
+                llm_phase=None,
+                provider=event.get("provider"),
+                model_name=event.get("model_name"),
+                message="llm_invoke_finished",
+                last_event=event_name,
+                details={
+                    "phase": event.get("phase"),
+                    "elapsed_s": event.get("elapsed_s"),
+                    "tool_calls": event.get("tool_calls"),
+                    "content_chars": event.get("content_chars"),
+                },
+            )
+        elif event_name == "llm_failed":
+            runtime_tracker.update(
+                state="running",
+                stage="agent",
+                current_step=step,
+                agent_id=event.get("agent_id"),
+                agent_type=event.get("agent_type"),
+                llm_phase=None,
+                provider=event.get("provider"),
+                model_name=event.get("model_name"),
+                message="llm_invoke_failed",
+                last_event=event_name,
+                details={
+                    "phase": event.get("phase"),
+                    "elapsed_s": event.get("elapsed_s"),
+                    "error": event.get("error"),
+                },
+            )
+        if event_name:
+            sync_runtime_status()
+
+    def run_auxiliary_agent_step(agent: Any, *, step: int) -> None:
+        agent_id = getattr(agent, "agent_id", getattr(agent, "agentId", "unknown"))
+        agent_type = agent.__class__.__name__
+        runtime_tracker.update(
+            state="running",
+            stage="agent",
+            current_step=step,
+            agent_id=agent_id,
+            agent_type=agent_type,
+            llm_phase=None,
+            provider=None,
+            model_name=None,
+            message="agent_step_started",
+            last_event="agent_step_started",
+            details={"source": "auxiliary"},
+        )
+        sync_runtime_status()
+        logger.info("Auxiliary agent step started: step=%s agent=%s type=%s", step, agent_id, agent_type)
+        started_at = time.perf_counter()
+        try:
+            agent.step()
+        except Exception as exc:
+            runtime_tracker.update(
+                state="running",
+                stage="agent",
+                current_step=step,
+                agent_id=agent_id,
+                agent_type=agent_type,
+                llm_phase=None,
+                provider=None,
+                model_name=None,
+                message="agent_step_failed",
+                last_event="agent_step_failed",
+                details={"source": "auxiliary", "error": str(exc)},
+            )
+            sync_runtime_status()
+            logger.exception(
+                "Auxiliary agent step failed: step=%s agent=%s type=%s error=%s",
+                step,
+                agent_id,
+                agent_type,
+                exc,
+            )
+            return
+
+        elapsed_s = round(time.perf_counter() - started_at, 3)
+        runtime_tracker.update(
+            state="running",
+            stage="step",
+            current_step=step,
+            agent_id=None,
+            agent_type=None,
+            llm_phase=None,
+            provider=None,
+            model_name=None,
+            message="agent_step_finished",
+            last_event="agent_step_finished",
+            details={
+                "source": "auxiliary",
+                "finished_agent_id": agent_id,
+                "finished_agent_type": agent_type,
+                "elapsed_s": elapsed_s,
+            },
+        )
+        sync_runtime_status()
+        logger.info(
+            "Auxiliary agent step finished: step=%s agent=%s type=%s elapsed_s=%.3f",
+            step,
+            agent_id,
+            agent_type,
+            elapsed_s,
+        )
+
+    runtime_tracker.update(
+        state="running",
+        stage="bootstrapping",
+        current_step=0,
+        completed_step=0,
+        message="simulation_bootstrap_started",
+        last_event="simulation_thread_started",
+        details={
+            "symbols": list(symbols),
+            "steps": steps,
+            "initial_cash": initial_cash,
+        },
+    )
+    sync_runtime_status()
+    threading.Thread(target=runtime_watchdog_loop, daemon=True).start()
 
     logger.info(
         "Simulation thread started: symbols=%s steps=%s initial_cash=%.2f llm_enabled=%s advisor_enabled=%s",
@@ -452,6 +736,7 @@ def run_simulation(
             hub=hub,
             async_mode=False,
             news_generator=news_gen,
+            runtime_status_callback=on_simulation_runtime_event,
         )
 
         loader = DataLoader()
@@ -544,6 +829,7 @@ def run_simulation(
                     llm_config=llm_config,
                     max_tool_calls=start_config.llm_max_tool_calls,
                     allow_live_trading=start_config.llm_allow_live_trading,
+                    runtime_status_callback=on_llm_runtime_event,
                 )
                 sim.register_agent(strategy_agent, agentId="strategy-agent-1")
                 trace_agents.append(strategy_agent)
@@ -562,6 +848,7 @@ def run_simulation(
                         news_generator=news_gen,
                         llm_config=llm_config,
                         max_tool_calls=start_config.llm_max_tool_calls,
+                        runtime_status_callback=on_llm_runtime_event,
                     )
                     sim.register_agent(news_agent, agentId="news-agent-1")
                     trace_agents.append(news_agent)
@@ -579,6 +866,7 @@ def run_simulation(
                         ),
                         llm_config=llm_config,
                         max_tool_calls=start_config.llm_max_tool_calls,
+                        runtime_status_callback=on_llm_runtime_event,
                     )
                     sim.register_agent(evaluator_agent, agentId="evaluator-agent-1")
                     trace_agents.append(evaluator_agent)
@@ -603,9 +891,40 @@ def run_simulation(
                 llm_status["reason"] = f"llm_bootstrap_error:{exc}"
                 logger.exception("LLM bootstrap failed: error=%s", exc)
 
+        runtime_tracker.update(
+            state="running",
+            stage="step",
+            current_step=0,
+            completed_step=0,
+            message="simulation_bootstrap_finished",
+            last_event="simulation_bootstrap_finished",
+            details={
+                "llm_enabled": llm_status.get("enabled", False),
+                "trace_agents": len(trace_agents),
+                "advisor_agents": len(advisor_agents),
+                "background_agents": len(background_agents),
+            },
+        )
+        sync_runtime_status()
+
         for i in range(steps):
             while state.paused:
                 if not pause_logged:
+                    runtime_tracker.update(
+                        state="paused",
+                        stage="paused",
+                        current_step=i + 1,
+                        completed_step=state.step,
+                        agent_id=None,
+                        agent_type=None,
+                        llm_phase=None,
+                        provider=None,
+                        model_name=None,
+                        message="simulation_paused",
+                        last_event="simulation_paused",
+                        details={"requested_step": i + 1},
+                    )
+                    sync_runtime_status()
                     logger.info(
                         "Simulation paused: requested_step=%s completed_step=%s",
                         i + 1,
@@ -614,6 +933,21 @@ def run_simulation(
                     pause_logged = True
                 time.sleep(0.1)
             if pause_logged:
+                runtime_tracker.update(
+                    state="running",
+                    stage="step",
+                    current_step=i + 1,
+                    completed_step=state.step,
+                    agent_id=None,
+                    agent_type=None,
+                    llm_phase=None,
+                    provider=None,
+                    model_name=None,
+                    message="simulation_resumed",
+                    last_event="simulation_resumed",
+                    details={"requested_step": i + 1},
+                )
+                sync_runtime_status()
                 logger.info(
                     "Simulation resumed: requested_step=%s completed_step=%s",
                     i + 1,
@@ -623,7 +957,7 @@ def run_simulation(
 
             st = sim.step()
             for agent in background_agents:
-                agent.step()
+                run_auxiliary_agent_step(agent, step=i + 1)
 
             prices = st.get("prices", {})
             spreads = st.get("spreads", {})
@@ -633,13 +967,31 @@ def run_simulation(
             base_traces = extract_agent_traces(trace_agents, current_step=i + 1)
             advisor_context["traces"] = list(trace_history[-12:]) + list(base_traces)
             for advisor_agent in advisor_agents:
-                advisor_agent.step()
+                run_auxiliary_agent_step(advisor_agent, step=i + 1)
             advisor_traces = extract_agent_traces(advisor_agents, current_step=i + 1)
             current_traces = list(base_traces) + list(advisor_traces)
             advisor_cards = extract_advisor_cards(advisor_agents)
             advisor_history = _append_advisor_history(advisor_history, advisor_cards)
             trace_history = _append_trace_history(trace_history, current_traces)
             llm_status = apply_trace_runtime_status(llm_status, trace_history)
+            runtime_tracker.update(
+                state="running",
+                stage="step",
+                current_step=i + 1,
+                completed_step=i + 1,
+                agent_id=None,
+                agent_type=None,
+                llm_phase=None,
+                provider=None,
+                model_name=None,
+                message="tick_ready",
+                last_event="tick_ready",
+                details={
+                    "trace_count": len(trace_history),
+                    "advisor_card_count": len(advisor_cards),
+                },
+            )
+            runtime_status = sync_runtime_status()
 
             tick = build_tick_payload(
                 step=i + 1,
@@ -652,6 +1004,7 @@ def run_simulation(
                 advisor_cards=advisor_cards,
                 advisor_history=list(advisor_history),
                 llm_status=llm_status,
+                runtime_status=runtime_status,
             )
 
             with state._lock:
@@ -665,10 +1018,22 @@ def run_simulation(
                 state.advisor_cards = list(advisor_cards)
                 state.advisor_history = list(advisor_history)
                 state.llm_status = dict(llm_status)
+                state.runtime_status = dict(runtime_status)
 
             _dispatch_websocket_message(tick)
             time.sleep(0.05)
     except Exception as exc:
+        runtime_status = runtime_tracker.update(
+            state="error",
+            stage="error",
+            current_step=state.step,
+            completed_step=state.step,
+            message="simulation_thread_failed",
+            last_event="simulation_thread_failed",
+            details={"error": str(exc)},
+        )
+        with state._lock:
+            state.runtime_status = dict(runtime_status)
         logger.exception(
             "Simulation thread failed: completed_step=%s error=%s",
             state.step,
@@ -685,13 +1050,29 @@ def run_simulation(
                 "type": "error",
                 "message": str(exc),
                 "llm_status": dict(state.llm_status),
+                "runtime_status": dict(state.runtime_status),
             },
             wait=True,
         )
+        heartbeat_stop.set()
         return
 
     with state._lock:
         state.active = False
+        state.runtime_status = runtime_tracker.update(
+            state="completed",
+            stage="completed",
+            current_step=state.step,
+            completed_step=state.step,
+            agent_id=None,
+            agent_type=None,
+            llm_phase=None,
+            provider=None,
+            model_name=None,
+            message="simulation_completed",
+            last_event="simulation_completed",
+            details={},
+        )
 
     logger.info("Simulation thread completed: completed_step=%s", state.step)
     _dispatch_websocket_message(
@@ -699,9 +1080,11 @@ def run_simulation(
             "type": "done",
             "step": state.step,
             "llm_status": dict(state.llm_status),
+            "runtime_status": dict(state.runtime_status),
         },
         wait=True,
     )
+    heartbeat_stop.set()
 
 
 # ---------- REST API ----------
@@ -747,6 +1130,16 @@ async def start_simulation(req: StartRequest):
         state.active = True
         state.paused = False
         state.llm_status = dict(llm_status)
+        state.runtime_status = build_runtime_status(
+            state="running",
+            stage="bootstrapping",
+            total_steps=req.steps,
+            current_step=0,
+            completed_step=0,
+            message="start_request_accepted",
+            last_event="start_request_accepted",
+            details={"symbols": list(req.symbols)},
+        )
 
     thread = threading.Thread(
         target=run_simulation,
@@ -758,6 +1151,7 @@ async def start_simulation(req: StartRequest):
         "status": "started",
         "steps": req.steps,
         "llm_status": llm_status,
+        "runtime_status": dict(state.runtime_status),
     }
 
 
