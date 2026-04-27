@@ -441,7 +441,12 @@ def run_simulation(
         StrategyAgent,
     )
     from src.agents.SimpleAgents import MarketMakerAgent, MomentumAgent
-    from src.agents.llm_factory import LLMConfig
+    from src.agents.llm_factory import (
+        LLMConfig,
+        get_llm_client_max_retries,
+        get_llm_invoke_max_retries,
+        get_llm_request_timeout,
+    )
     from src.agents.tool.create_tools import create_all_tools
     from src.data import DataFeed, DataLoader
     from src.data.NewsGenerator import NewsGenerator
@@ -585,6 +590,25 @@ def run_simulation(
                 message="llm_invoke_started",
                 last_event=event_name,
                 details={"messages": event.get("messages")},
+            )
+        elif event_name == "llm_retrying":
+            runtime_tracker.update(
+                state="running",
+                stage="llm",
+                current_step=step,
+                agent_id=event.get("agent_id"),
+                agent_type=event.get("agent_type"),
+                llm_phase=event.get("phase"),
+                provider=event.get("provider"),
+                model_name=event.get("model_name"),
+                message="llm_invoke_retrying",
+                last_event=event_name,
+                details={
+                    "attempt": event.get("attempt"),
+                    "max_attempts": event.get("max_attempts"),
+                    "retry_in_s": event.get("retry_in_s"),
+                    "error": event.get("error"),
+                },
             )
         elif event_name == "llm_finished":
             runtime_tracker.update(
@@ -880,11 +904,14 @@ def run_simulation(
                     reason=None,
                 )
                 logger.info(
-                    "LLM agents bootstrapped: provider=%s model=%s allow_live_trading=%s max_tool_calls=%s",
+                    "LLM agents bootstrapped: provider=%s model=%s allow_live_trading=%s max_tool_calls=%s timeout_s=%.1f invoke_max_retries=%s client_max_retries=%s",
                     llm_config.provider,
                     llm_config.model_name,
                     start_config.llm_allow_live_trading,
                     start_config.llm_max_tool_calls,
+                    get_llm_request_timeout(),
+                    get_llm_invoke_max_retries(),
+                    get_llm_client_max_retries(),
                 )
             except Exception as exc:
                 llm_status["enabled"] = False

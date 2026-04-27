@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import unittest
 
 from tests._dependency_stubs import install
@@ -57,7 +58,10 @@ class FakeLLM:
         self.invocations.append(list(messages))
         if not self.responses:
             raise RuntimeError("no more fake responses configured")
-        return self.responses.pop(0)
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
 
 
 class DemoReActAgent(ReActAgent):
@@ -260,6 +264,46 @@ class Step4ReActToolCallTests(unittest.TestCase):
         self.assertEqual(events[0]["phase"], "initial_think")
         self.assertEqual(events[0]["agent_id"], "react-7")
         self.assertEqual(events[1]["phase"], "initial_think")
+
+    def test_retryable_llm_error_is_retried_once(self) -> None:
+        original_retries = os.environ.get("LLM_MAX_RETRIES")
+        original_backoff = os.environ.get("LLM_RETRY_BACKOFF_S")
+        try:
+            os.environ["LLM_MAX_RETRIES"] = "1"
+            os.environ["LLM_RETRY_BACKOFF_S"] = "0"
+            events = []
+            llm = FakeLLM(
+                [
+                    TimeoutError("Request timed out."),
+                    FakeResponse(content="重试后成功"),
+                ]
+            )
+            agent = DemoReActAgent(
+                agent_id="react-8",
+                exchange=object(),
+                symbols=["AAPL"],
+                tools=[],
+                llm=llm,
+                runtime_status_callback=events.append,
+            )
+
+            agent.step()
+
+            self.assertEqual(len(llm.invocations), 2)
+            self.assertEqual(agent.get_last_trace()["final_response"], "重试后成功")
+            self.assertEqual(
+                [event["event"] for event in events],
+                ["llm_started", "llm_retrying", "llm_started", "llm_finished"],
+            )
+        finally:
+            if original_retries is None:
+                os.environ.pop("LLM_MAX_RETRIES", None)
+            else:
+                os.environ["LLM_MAX_RETRIES"] = original_retries
+            if original_backoff is None:
+                os.environ.pop("LLM_RETRY_BACKOFF_S", None)
+            else:
+                os.environ["LLM_RETRY_BACKOFF_S"] = original_backoff
 
 
 if __name__ == "__main__":

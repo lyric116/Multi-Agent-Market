@@ -16,7 +16,12 @@ from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
 from .BaseAgent import BaseAgent
-from .llm_factory import ChatModelFactory, LLMConfig
+from .llm_factory import (
+    ChatModelFactory,
+    LLMConfig,
+    get_llm_invoke_max_retries,
+    get_llm_retry_backoff_s,
+)
 from ..utils.logger import setup_logger
 
 if TYPE_CHECKING:
@@ -24,6 +29,33 @@ if TYPE_CHECKING:
     from ..market.models.exchange import Exchange
 
 logger = setup_logger(__name__)
+
+_RETRYABLE_LLM_ERROR_NAMES = {
+    "APITimeoutError",
+    "APIConnectionError",
+    "RateLimitError",
+    "InternalServerError",
+    "ReadTimeout",
+    "ConnectTimeout",
+    "TimeoutException",
+}
+_RETRYABLE_LLM_ERROR_MARKERS = (
+    "timed out",
+    "timeout",
+    "rate limit",
+    "too many requests",
+    "connection reset",
+    "connection aborted",
+    "connection refused",
+    "temporarily unavailable",
+    "service unavailable",
+    "bad gateway",
+    "gateway timeout",
+    "429",
+    "502",
+    "503",
+    "504",
+)
 
 
 class ReActAgent(BaseAgent):
@@ -105,6 +137,8 @@ class ReActAgent(BaseAgent):
         self._last_llm_response: Optional[Any] = None
         self._last_trace: Dict[str, Any] = {}
         self.runtime_status_callback = runtime_status_callback
+        self.llm_invoke_max_retries = get_llm_invoke_max_retries()
+        self.llm_retry_backoff_s = get_llm_retry_backoff_s()
 
     def _emit_runtime_status(self, event: str, **payload: Any) -> None:
         callback = getattr(self, "runtime_status_callback", None)
@@ -133,60 +167,118 @@ class ReActAgent(BaseAgent):
 
     def _invoke_llm(self, messages: List[Any], *, phase: str) -> Any:
         started_at = time.perf_counter()
-        self._emit_runtime_status(
-            "llm_started",
-            phase=phase,
-            messages=len(messages),
-        )
-        logger.info(
-            "LLM invoke started: agent=%s step=%s phase=%s provider=%s model=%s messages=%s",
-            self.agent_id,
-            self.step_count,
-            phase,
-            self.model_provider,
-            self.model_name,
-            len(messages),
-        )
-        try:
-            response = self.llm_with_tools.invoke(messages)
-        except Exception as exc:
+        max_attempts = max(1, int(self.llm_invoke_max_retries) + 1)
+        last_exc: Exception | None = None
+
+        for attempt in range(1, max_attempts + 1):
             self._emit_runtime_status(
-                "llm_failed",
+                "llm_started",
                 phase=phase,
-                elapsed_s=round(time.perf_counter() - started_at, 3),
-                error=str(exc),
+                messages=len(messages),
+                attempt=attempt,
+                max_attempts=max_attempts,
             )
-            logger.exception(
-                "LLM invoke failed: agent=%s step=%s phase=%s provider=%s model=%s elapsed_s=%.3f error=%s",
+            logger.info(
+                "LLM invoke started: agent=%s step=%s phase=%s provider=%s model=%s messages=%s attempt=%s/%s",
                 self.agent_id,
                 self.step_count,
                 phase,
                 self.model_provider,
                 self.model_name,
-                time.perf_counter() - started_at,
-                exc,
+                len(messages),
+                attempt,
+                max_attempts,
             )
-            raise
+            try:
+                response = self.llm_with_tools.invoke(messages)
+            except Exception as exc:
+                last_exc = exc
+                elapsed_s = time.perf_counter() - started_at
+                retryable = self._is_retryable_llm_error(exc)
+                if attempt < max_attempts and retryable:
+                    self._emit_runtime_status(
+                        "llm_retrying",
+                        phase=phase,
+                        elapsed_s=round(elapsed_s, 3),
+                        error=str(exc),
+                        attempt=attempt,
+                        max_attempts=max_attempts,
+                        retry_in_s=self.llm_retry_backoff_s,
+                    )
+                    logger.warning(
+                        "LLM invoke retry scheduled: agent=%s step=%s phase=%s provider=%s model=%s attempt=%s/%s elapsed_s=%.3f retry_in_s=%.2f error=%s",
+                        self.agent_id,
+                        self.step_count,
+                        phase,
+                        self.model_provider,
+                        self.model_name,
+                        attempt,
+                        max_attempts,
+                        elapsed_s,
+                        self.llm_retry_backoff_s,
+                        exc,
+                    )
+                    if self.llm_retry_backoff_s > 0:
+                        time.sleep(self.llm_retry_backoff_s)
+                    continue
 
-        content = getattr(response, "content", "")
-        content_chars = len(content) if isinstance(content, str) else len(str(content or ""))
-        self._emit_runtime_status(
-            "llm_finished",
-            phase=phase,
-            elapsed_s=round(time.perf_counter() - started_at, 3),
-            tool_calls=len(self._extract_tool_calls(response)),
-            content_chars=content_chars,
-        )
-        logger.info(
-            "LLM invoke finished: agent=%s step=%s phase=%s elapsed_s=%.3f tool_calls=%s content_chars=%s",
-            self.agent_id,
-            self.step_count,
-            phase,
-            time.perf_counter() - started_at,
-            len(self._extract_tool_calls(response)),
-            content_chars,
-        )
-        return response
+                self._emit_runtime_status(
+                    "llm_failed",
+                    phase=phase,
+                    elapsed_s=round(elapsed_s, 3),
+                    error=str(exc),
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                )
+                logger.exception(
+                    "LLM invoke failed: agent=%s step=%s phase=%s provider=%s model=%s elapsed_s=%.3f attempt=%s/%s error=%s",
+                    self.agent_id,
+                    self.step_count,
+                    phase,
+                    self.model_provider,
+                    self.model_name,
+                    elapsed_s,
+                    attempt,
+                    max_attempts,
+                    exc,
+                )
+                raise
+
+            content = getattr(response, "content", "")
+            content_chars = len(content) if isinstance(content, str) else len(str(content or ""))
+            total_elapsed_s = time.perf_counter() - started_at
+            self._emit_runtime_status(
+                "llm_finished",
+                phase=phase,
+                elapsed_s=round(total_elapsed_s, 3),
+                tool_calls=len(self._extract_tool_calls(response)),
+                content_chars=content_chars,
+                attempt=attempt,
+                max_attempts=max_attempts,
+            )
+            logger.info(
+                "LLM invoke finished: agent=%s step=%s phase=%s elapsed_s=%.3f tool_calls=%s content_chars=%s attempt=%s/%s",
+                self.agent_id,
+                self.step_count,
+                phase,
+                total_elapsed_s,
+                len(self._extract_tool_calls(response)),
+                content_chars,
+                attempt,
+                max_attempts,
+            )
+            return response
+
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("LLM invoke failed without response")
+
+    def _is_retryable_llm_error(self, exc: Exception) -> bool:
+        name = exc.__class__.__name__
+        if name in _RETRYABLE_LLM_ERROR_NAMES:
+            return True
+        message = str(exc).lower()
+        return any(marker in message for marker in _RETRYABLE_LLM_ERROR_MARKERS)
 
     @abstractmethod
     def observe(self) -> Dict[str, Any]:

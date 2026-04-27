@@ -52,9 +52,11 @@ class GlmProviderConfigTests(unittest.TestCase):
 
         original_timeout = os.environ.get("LLM_REQUEST_TIMEOUT")
         original_retries = os.environ.get("LLM_MAX_RETRIES")
+        original_client_retries = os.environ.get("LLM_CLIENT_MAX_RETRIES")
         try:
             os.environ["LLM_REQUEST_TIMEOUT"] = "12"
             os.environ["LLM_MAX_RETRIES"] = "2"
+            os.environ["LLM_CLIENT_MAX_RETRIES"] = "3"
             with unittest.mock.patch.dict(
                 sys.modules, {"langchain_openai": fake_langchain_openai}
             ):
@@ -68,7 +70,8 @@ class GlmProviderConfigTests(unittest.TestCase):
                 )
 
             self.assertEqual(model.kwargs["timeout"], 12.0)
-            self.assertEqual(model.kwargs["max_retries"], 2)
+            self.assertEqual(model.kwargs["max_retries"], 3)
+            self.assertEqual(module.get_llm_invoke_max_retries(), 2)
         finally:
             if original_timeout is None:
                 os.environ.pop("LLM_REQUEST_TIMEOUT", None)
@@ -78,6 +81,55 @@ class GlmProviderConfigTests(unittest.TestCase):
                 os.environ.pop("LLM_MAX_RETRIES", None)
             else:
                 os.environ["LLM_MAX_RETRIES"] = original_retries
+            if original_client_retries is None:
+                os.environ.pop("LLM_CLIENT_MAX_RETRIES", None)
+            else:
+                os.environ["LLM_CLIENT_MAX_RETRIES"] = original_client_retries
+
+    def test_openai_chat_builder_defaults_to_zero_client_retries(self) -> None:
+        module = load_llm_factory()
+
+        class FakeChatOpenAI:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_langchain_openai = types.ModuleType("langchain_openai")
+        fake_langchain_openai.ChatOpenAI = FakeChatOpenAI
+
+        original_timeout = os.environ.get("LLM_REQUEST_TIMEOUT")
+        original_retries = os.environ.get("LLM_MAX_RETRIES")
+        original_client_retries = os.environ.get("LLM_CLIENT_MAX_RETRIES")
+        try:
+            os.environ.pop("LLM_REQUEST_TIMEOUT", None)
+            os.environ.pop("LLM_MAX_RETRIES", None)
+            os.environ.pop("LLM_CLIENT_MAX_RETRIES", None)
+            with unittest.mock.patch.dict(
+                sys.modules, {"langchain_openai": fake_langchain_openai}
+            ):
+                model = module._build_openai_chat(
+                    module.LLMConfig(
+                        provider="openai_compatible",
+                        model_name="glm-4.7-flash",
+                        api_key="test-key",
+                    )
+                )
+
+            self.assertEqual(model.kwargs["timeout"], 30.0)
+            self.assertEqual(model.kwargs["max_retries"], 0)
+            self.assertEqual(module.get_llm_invoke_max_retries(), 1)
+        finally:
+            if original_timeout is None:
+                os.environ.pop("LLM_REQUEST_TIMEOUT", None)
+            else:
+                os.environ["LLM_REQUEST_TIMEOUT"] = original_timeout
+            if original_retries is None:
+                os.environ.pop("LLM_MAX_RETRIES", None)
+            else:
+                os.environ["LLM_MAX_RETRIES"] = original_retries
+            if original_client_retries is None:
+                os.environ.pop("LLM_CLIENT_MAX_RETRIES", None)
+            else:
+                os.environ["LLM_CLIENT_MAX_RETRIES"] = original_client_retries
 
 
 if __name__ == "__main__":

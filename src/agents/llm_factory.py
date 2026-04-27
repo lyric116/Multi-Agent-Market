@@ -93,6 +93,22 @@ def _coerce_int(raw: Optional[str], default: int) -> int:
         return default
 
 
+def get_llm_request_timeout() -> float:
+    return _coerce_float(os.getenv("LLM_REQUEST_TIMEOUT"), 30.0)
+
+
+def get_llm_invoke_max_retries() -> int:
+    return max(0, _coerce_int(os.getenv("LLM_MAX_RETRIES"), 1))
+
+
+def get_llm_client_max_retries() -> int:
+    return max(0, _coerce_int(os.getenv("LLM_CLIENT_MAX_RETRIES"), 0))
+
+
+def get_llm_retry_backoff_s() -> float:
+    return max(0.0, _coerce_float(os.getenv("LLM_RETRY_BACKOFF_S"), 1.0))
+
+
 def _normalize_openai_base_url(raw: Optional[str]) -> Optional[str]:
     if raw in (None, ""):
         return raw
@@ -215,8 +231,8 @@ def _build_openai_chat(config: LLMConfig) -> Any:
         "temperature": resolved.temperature,
         "max_tokens": resolved.max_tokens,
         "api_key": resolved.api_key,
-        "timeout": _coerce_float(os.getenv("LLM_REQUEST_TIMEOUT"), 30.0),
-        "max_retries": _coerce_int(os.getenv("LLM_MAX_RETRIES"), 1),
+        "timeout": get_llm_request_timeout(),
+        "max_retries": get_llm_client_max_retries(),
     }
     if resolved.base_url:
         kwargs["base_url"] = resolved.base_url
