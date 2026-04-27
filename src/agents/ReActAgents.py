@@ -74,9 +74,13 @@ class NewsAgent(ReActAgent):
         ]
 
         try:
-            response = self.llm_with_tools.invoke(messages)
+            response = self._invoke_llm(messages, phase="news_think")
+            self._last_messages = list(messages)
+            self._last_llm_response = response
             return response.content or ""
         except Exception as e:
+            self._last_messages = list(messages)
+            self._last_llm_response = None
             return f"LLM error: {e}"
 
     def act(self, thought: str) -> None:
@@ -207,9 +211,13 @@ class StrategyAgent(ReActAgent):
         ]
 
         try:
-            response = self.llm_with_tools.invoke(messages)
+            response = self._invoke_llm(messages, phase="strategy_think")
+            self._last_messages = list(messages)
+            self._last_llm_response = response
             return response.content or ""
         except Exception as e:
+            self._last_messages = list(messages)
+            self._last_llm_response = None
             return f"LLM error: {e}"
 
     def act(self, thought: str) -> None:
@@ -839,9 +847,13 @@ class EvaluatorAgent(ReActAgent):
         ]
 
         try:
-            response = self.llm_with_tools.invoke(messages)
+            response = self._invoke_llm(messages, phase="evaluation_think")
+            self._last_messages = list(messages)
+            self._last_llm_response = response
             return response.content or ""
         except Exception as e:
+            self._last_messages = list(messages)
+            self._last_llm_response = None
             return f"LLM error: {e}"
 
     def act(self, thought: str) -> None:

@@ -8,6 +8,7 @@ ReAct Agent 基类
 from __future__ import annotations
 
 import json
+import time
 from abc import abstractmethod
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
@@ -16,10 +17,13 @@ from langchain_core.tools import BaseTool
 
 from .BaseAgent import BaseAgent
 from .llm_factory import ChatModelFactory, LLMConfig
+from ..utils.logger import setup_logger
 
 if TYPE_CHECKING:
     from ..environment.event_hub import EventHub
     from ..market.models.exchange import Exchange
+
+logger = setup_logger(__name__)
 
 
 class ReActAgent(BaseAgent):
@@ -99,6 +103,45 @@ class ReActAgent(BaseAgent):
         self._last_llm_response: Optional[Any] = None
         self._last_trace: Dict[str, Any] = {}
 
+    def _invoke_llm(self, messages: List[Any], *, phase: str) -> Any:
+        started_at = time.perf_counter()
+        logger.info(
+            "LLM invoke started: agent=%s step=%s phase=%s provider=%s model=%s messages=%s",
+            self.agent_id,
+            self.step_count,
+            phase,
+            self.model_provider,
+            self.model_name,
+            len(messages),
+        )
+        try:
+            response = self.llm_with_tools.invoke(messages)
+        except Exception as exc:
+            logger.exception(
+                "LLM invoke failed: agent=%s step=%s phase=%s provider=%s model=%s elapsed_s=%.3f error=%s",
+                self.agent_id,
+                self.step_count,
+                phase,
+                self.model_provider,
+                self.model_name,
+                time.perf_counter() - started_at,
+                exc,
+            )
+            raise
+
+        content = getattr(response, "content", "")
+        content_chars = len(content) if isinstance(content, str) else len(str(content or ""))
+        logger.info(
+            "LLM invoke finished: agent=%s step=%s phase=%s elapsed_s=%.3f tool_calls=%s content_chars=%s",
+            self.agent_id,
+            self.step_count,
+            phase,
+            time.perf_counter() - started_at,
+            len(self._extract_tool_calls(response)),
+            content_chars,
+        )
+        return response
+
     @abstractmethod
     def observe(self) -> Dict[str, Any]:
         """
@@ -128,7 +171,7 @@ class ReActAgent(BaseAgent):
         ]
 
         try:
-            response = self.llm_with_tools.invoke(messages)
+            response = self._invoke_llm(messages, phase="initial_think")
             self._last_messages = list(messages)
             self._last_llm_response = response
             return response.content or ""
@@ -198,7 +241,7 @@ class ReActAgent(BaseAgent):
                 executed_calls += 1
 
             try:
-                current_response = self.llm_with_tools.invoke(messages)
+                current_response = self._invoke_llm(messages, phase="tool_followup")
             except Exception as exc:
                 trace["errors"].append(f"llm_followup_error:{exc}")
                 trace["final_action"] = "tool_call_followup_failed"

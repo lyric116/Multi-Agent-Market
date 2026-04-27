@@ -20,6 +20,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from ..utils.logger import setup_logger
 from .runtime_helpers import (
     LLMStartConfig,
     apply_trace_runtime_status,
@@ -35,6 +36,8 @@ _server_dir = Path(__file__).resolve().parent
 _project_root = _server_dir.parent.parent
 _env_file = _project_root / ".env"
 load_dotenv(_env_file, override=True)
+
+logger = setup_logger(__name__)
 
 
 def _default_llm_status() -> Dict[str, Any]:
@@ -261,6 +264,16 @@ def run_simulation(
     llm_status = dict(initial_llm_status)
     trace_history: List[Dict[str, Any]] = []
     advisor_history: List[Dict[str, Any]] = []
+    pause_logged = False
+
+    logger.info(
+        "Simulation thread started: symbols=%s steps=%s initial_cash=%.2f llm_enabled=%s advisor_enabled=%s",
+        symbols,
+        steps,
+        initial_cash,
+        start_config.enable_llm_agents,
+        start_config.enable_advisor_agent,
+    )
 
     try:
         hub = EventHub()
@@ -413,13 +426,35 @@ def run_simulation(
                     model_name=llm_config.model_name,
                     reason=None,
                 )
+                logger.info(
+                    "LLM agents bootstrapped: provider=%s model=%s allow_live_trading=%s max_tool_calls=%s",
+                    llm_config.provider,
+                    llm_config.model_name,
+                    start_config.llm_allow_live_trading,
+                    start_config.llm_max_tool_calls,
+                )
             except Exception as exc:
                 llm_status["enabled"] = False
                 llm_status["reason"] = f"llm_bootstrap_error:{exc}"
+                logger.exception("LLM bootstrap failed: error=%s", exc)
 
         for i in range(steps):
             while state.paused:
+                if not pause_logged:
+                    logger.info(
+                        "Simulation paused: requested_step=%s completed_step=%s",
+                        i + 1,
+                        state.step,
+                    )
+                    pause_logged = True
                 time.sleep(0.1)
+            if pause_logged:
+                logger.info(
+                    "Simulation resumed: requested_step=%s completed_step=%s",
+                    i + 1,
+                    state.step,
+                )
+                pause_logged = False
 
             st = sim.step()
             for agent in background_agents:
@@ -469,6 +504,11 @@ def run_simulation(
             asyncio.run(manager.broadcast(tick))
             time.sleep(0.05)
     except Exception as exc:
+        logger.exception(
+            "Simulation thread failed: completed_step=%s error=%s",
+            state.step,
+            exc,
+        )
         with state._lock:
             state.active = False
             state.llm_status = {
@@ -489,6 +529,7 @@ def run_simulation(
     with state._lock:
         state.active = False
 
+    logger.info("Simulation thread completed: completed_step=%s", state.step)
     asyncio.run(
         manager.broadcast(
             {
@@ -521,6 +562,18 @@ async def start_simulation(req: StartRequest):
     if start_config.enable_llm_agents and not llm_status["configured"]:
         llm_status["reason"] = "llm_not_configured"
 
+    logger.info(
+        "Start request received: symbols=%s steps=%s initial_cash=%.2f llm_enabled=%s news_agent=%s risk_agent=%s evaluator_agent=%s advisor_agent=%s",
+        req.symbols,
+        req.steps,
+        req.initial_cash,
+        req.enable_llm_agents,
+        req.enable_news_agent,
+        req.enable_risk_agent,
+        req.enable_evaluator_agent,
+        req.enable_advisor_agent,
+    )
+
     state.reset()
     with state._lock:
         state.active = True
@@ -545,6 +598,7 @@ async def pause_simulation():
     if not state.active:
         raise HTTPException(status_code=400, detail="No active simulation")
     state.paused = True
+    logger.info("Pause request received: current_step=%s", state.step)
     return {"status": "paused"}
 
 
@@ -553,6 +607,7 @@ async def resume_simulation():
     if not state.active:
         raise HTTPException(status_code=400, detail="No active simulation")
     state.paused = False
+    logger.info("Resume request received: current_step=%s", state.step)
     return {"status": "resumed"}
 
 

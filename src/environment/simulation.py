@@ -8,8 +8,11 @@ from ..data.pipeline import DataFeed
 from .event_hub import EV_NEWS
 from ..market import Exchange
 from ..market.client import AgentClient
+from ..utils.logger import setup_logger
 from .dispatchers import QueueDispatcher
 from .event_hub import EV_DATA, EV_SNAPSHOT, EventHub
+
+logger = setup_logger(__name__)
 
 
 class Simulation:
@@ -141,12 +144,24 @@ class Simulation:
         t0 = time.time()
         row = None
         advanced = False
+        next_step = self.current_step + 1
+
+        logger.info(
+            "Simulation step started: step=%s exchange_time=%s agents=%s",
+            next_step,
+            self.exchange.current_time,
+            len(self.agents),
+        )
 
         if self.data_feed:
             try:
                 row = self.data_feed.step()
             except Exception as exc:
-                print(f"DataFeed error: {exc}")
+                logger.exception(
+                    "DataFeed step failed: step=%s error=%s",
+                    next_step,
+                    exc,
+                )
             else:
                 if row is not None:
                     advanced = True
@@ -163,11 +178,34 @@ class Simulation:
 
         for agent in self.agents:
             if hasattr(agent, "step"):
+                agent_id = getattr(
+                    agent, "agent_id", getattr(agent, "agentId", "unknown")
+                )
+                agent_type = agent.__class__.__name__
+                agent_started_at = time.perf_counter()
+                logger.info(
+                    "Agent step started: step=%s agent=%s type=%s",
+                    next_step,
+                    agent_id,
+                    agent_type,
+                )
                 try:
                     agent.step()
                 except Exception as exc:
-                    print(
-                        f"Error in agent {getattr(agent, 'agent_id', getattr(agent, 'agentId', 'unknown'))}: {exc}"
+                    logger.exception(
+                        "Agent step failed: step=%s agent=%s type=%s error=%s",
+                        next_step,
+                        agent_id,
+                        agent_type,
+                        exc,
+                    )
+                else:
+                    logger.info(
+                        "Agent step finished: step=%s agent=%s type=%s elapsed_s=%.3f",
+                        next_step,
+                        agent_id,
+                        agent_type,
+                        time.perf_counter() - agent_started_at,
                     )
 
         if not advanced:
@@ -185,6 +223,13 @@ class Simulation:
 
         key = str((row or {}).get("date") or self.exchange.current_time)
         self.hub.emit(EV_SNAPSHOT, stats, key=key, src="simulation")
+        logger.info(
+            "Simulation step finished: step=%s elapsed_s=%.3f advanced=%s prices=%s",
+            self.current_step,
+            stats["elapsed_time"],
+            advanced,
+            sorted(stats["prices"].keys()),
+        )
         return stats
 
     def _collect_step_data(self) -> Dict[str, Any]:
@@ -229,13 +274,20 @@ class Simulation:
         out = []
         t0 = time.time()
 
+        logger.info(
+            "Simulation run started: steps=%s symbols=%s agents=%s",
+            steps,
+            self.symbols,
+            len(self.agents),
+        )
+
         for i in range(steps):
             st = self.step()
             out.append(st)
 
             if verbose and (i + 1) % 100 == 0:
                 elapsed = time.time() - t0
-                print(
+                logger.info(
                     f"Step {i + 1}/{steps} | "
                     f"Time: {elapsed:.2f}s | "
                     f"Speed: {(i + 1) / max(elapsed, 1e-9):.2f} steps/s"
@@ -243,11 +295,13 @@ class Simulation:
 
         self.is_running = False
 
+        total = time.time() - t0
         if verbose:
-            total = time.time() - t0
-            print(
-                f"\nSimulation completed: {steps} steps in {total:.2f}s "
-                f"({steps / max(total, 1e-9):.2f} steps/s)"
+            logger.info(
+                "Simulation completed: steps=%s total_s=%.2f speed=%.2f steps/s",
+                steps,
+                total,
+                steps / max(total, 1e-9),
             )
 
         return out
