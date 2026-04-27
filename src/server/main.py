@@ -219,17 +219,26 @@ class ConnectionManager:
     async def connect(self, ws: WebSocket):
         await ws.accept()
         self.connections.append(ws)
+        logger.info("WebSocket connected: total_connections=%s", len(self.connections))
 
     def disconnect(self, ws: WebSocket):
         if ws in self.connections:
             self.connections.remove(ws)
+        logger.info("WebSocket disconnected: total_connections=%s", len(self.connections))
 
     async def broadcast(self, msg: dict):
         for conn in self.connections[:]:
             try:
                 await conn.send_json(msg)
-            except Exception:
+            except Exception as exc:
                 self.connections.remove(conn)
+                logger.warning(
+                    "WebSocket broadcast failed: message_type=%s step=%s remaining_connections=%s error=%s",
+                    msg.get("type"),
+                    msg.get("step"),
+                    len(self.connections),
+                    exc,
+                )
 
 
 manager = ConnectionManager()

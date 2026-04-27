@@ -110,6 +110,9 @@ const DEFAULT_LLM_STATUS: LLMStatus = {
   model_name: null,
   reason: null,
 }
+const RECONNECT_DELAY_MS = 2000
+const STATUS_POLL_INTERVAL_MS = 5000
+const WS_PING_INTERVAL_MS = 10000
 const DEFAULT_CONFIG: StartConfig = {
   symbols: ['AAPL', 'TSLA', 'SPY'],
   steps: 200,
@@ -138,14 +141,23 @@ function App() {
   const [advisorHistory, setAdvisorHistory] = useState<AdvisorCard[]>([])
   const [llmStatus, setLlmStatus] = useState<LLMStatus>(DEFAULT_LLM_STATUS)
   const wsRef = useRef<WebSocket | null>(null)
+  const reconnectTimerRef = useRef<number | null>(null)
+  const pingTimerRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
 
   const applyTickData = useCallback((data: TickData) => {
     setTick(data)
     setPriceHistory((prev) => {
       const next = { ...prev }
       for (const [sym, price] of Object.entries(data.prices)) {
-        if (!next[sym]) next[sym] = []
-        next[sym] = [...next[sym], { x: data.step, y: price }]
+        const series = next[sym] ? [...next[sym]] : []
+        const nextPoint = { x: data.step, y: price }
+        if (series.length > 0 && series[series.length - 1].x === data.step) {
+          series[series.length - 1] = nextPoint
+        } else {
+          series.push(nextPoint)
+        }
+        next[sym] = series
       }
       return next
     })
@@ -156,44 +168,95 @@ function App() {
     setAdvisorCards(data.advisor_cards ?? [])
     setAdvisorHistory(data.advisor_history ?? [])
     setLlmStatus(data.llm_status ?? DEFAULT_LLM_STATUS)
-    setSimActive(data.type === 'tick')
+  }, [])
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current)
+      reconnectTimerRef.current = null
+    }
+  }, [])
+
+  const clearPingTimer = useCallback(() => {
+    if (pingTimerRef.current !== null) {
+      window.clearInterval(pingTimerRef.current)
+      pingTimerRef.current = null
+    }
   }, [])
 
   const syncStatus = useCallback(async () => {
-    const response = await fetch(`${API_BASE}/api/status`)
-    if (!response.ok) return
-    const data: StatusPayload = await response.json()
-    setSimActive(data.active)
-    setSimPaused(data.paused)
-    setTrades(data.trades)
-    setAgentValues(data.agent_values)
-    setNews(data.news)
-    setAgentTraces(data.agent_traces ?? [])
-    setAdvisorCards(data.advisor_cards ?? [])
-    setAdvisorHistory(data.advisor_history ?? [])
-    setLlmStatus(data.llm_status ?? DEFAULT_LLM_STATUS)
-    setTick({
-      type: data.type,
-      step: data.step,
-      prices: data.prices,
-      spreads: data.spreads,
-      trades: data.trades,
-      agent_values: data.agent_values,
-      news: data.news,
-      agent_traces: data.agent_traces ?? [],
-      advisor_cards: data.advisor_cards ?? [],
-      advisor_history: data.advisor_history ?? [],
-      llm_status: data.llm_status ?? DEFAULT_LLM_STATUS,
-    })
-  }, [])
+    try {
+      const response = await fetch(`${API_BASE}/api/status`)
+      if (!response.ok) return
+      const data: StatusPayload = await response.json()
+      setSimActive(data.active)
+      setSimPaused(data.paused)
+      applyTickData({
+        type: data.type,
+        step: data.step,
+        prices: data.prices,
+        spreads: data.spreads,
+        trades: data.trades,
+        agent_values: data.agent_values,
+        news: data.news,
+        agent_traces: data.agent_traces ?? [],
+        advisor_cards: data.advisor_cards ?? [],
+        advisor_history: data.advisor_history ?? [],
+        llm_status: data.llm_status ?? DEFAULT_LLM_STATUS,
+      })
+    } catch {
+      // 网络抖动时由下一次轮询或重连兜底
+    }
+  }, [applyTickData])
 
   const connectWS = useCallback(() => {
+    if (!mountedRef.current) return
+    if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
+      return
+    }
+
+    clearReconnectTimer()
     const ws = new WebSocket(WS_URL)
     wsRef.current = ws
 
-    ws.onopen = () => setWsConnected(true)
-    ws.onclose = () => setWsConnected(false)
-    ws.onerror = () => setWsConnected(false)
+    const scheduleReconnect = () => {
+      if (!mountedRef.current || reconnectTimerRef.current !== null) return
+      reconnectTimerRef.current = window.setTimeout(() => {
+        reconnectTimerRef.current = null
+        void syncStatus()
+        connectWS()
+      }, RECONNECT_DELAY_MS)
+    }
+
+    ws.onopen = () => {
+      setWsConnected(true)
+      clearPingTimer()
+      void syncStatus()
+      pingTimerRef.current = window.setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send('ping')
+        }
+      }, WS_PING_INTERVAL_MS)
+    }
+
+    ws.onclose = () => {
+      setWsConnected(false)
+      clearPingTimer()
+      if (wsRef.current === ws) {
+        wsRef.current = null
+      }
+      scheduleReconnect()
+    }
+
+    ws.onerror = () => {
+      setWsConnected(false)
+      clearPingTimer()
+      try {
+        ws.close()
+      } catch {
+        scheduleReconnect()
+      }
+    }
 
     ws.onmessage = (event) => {
       if (event.data === 'pong') return
@@ -201,22 +264,42 @@ function App() {
       if (data.type === 'done') {
         setSimActive(false)
         if (data.llm_status) setLlmStatus(data.llm_status)
+        void syncStatus()
         return
       }
       if (data.type === 'error') {
         setSimActive(false)
         if (data.llm_status) setLlmStatus(data.llm_status)
+        void syncStatus()
         return
       }
+      setSimActive(true)
       applyTickData(data as TickData)
     }
-  }, [applyTickData])
+  }, [applyTickData, clearPingTimer, clearReconnectTimer, syncStatus])
 
   useEffect(() => {
+    mountedRef.current = true
     connectWS()
     void syncStatus()
-    return () => wsRef.current?.close()
-  }, [connectWS, syncStatus])
+    return () => {
+      mountedRef.current = false
+      clearReconnectTimer()
+      clearPingTimer()
+      wsRef.current?.close()
+      wsRef.current = null
+    }
+  }, [clearPingTimer, clearReconnectTimer, connectWS, syncStatus])
+
+  useEffect(() => {
+    const pollId = window.setInterval(() => {
+      if (simActive || !wsConnected) {
+        void syncStatus()
+      }
+    }, STATUS_POLL_INTERVAL_MS)
+
+    return () => window.clearInterval(pollId)
+  }, [simActive, syncStatus, wsConnected])
 
   const updateConfig = <K extends keyof StartConfig>(key: K, value: StartConfig[K]) => {
     setConfig((prev) => ({ ...prev, [key]: value }))
@@ -230,6 +313,7 @@ function App() {
     setAgentTraces([])
     setAdvisorCards([])
     setAdvisorHistory([])
+    setTick(null)
     const response = await fetch(`${API_BASE}/api/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -239,6 +323,8 @@ function App() {
     setLlmStatus(payload.llm_status ?? DEFAULT_LLM_STATUS)
     setSimActive(true)
     setSimPaused(false)
+    connectWS()
+    void syncStatus()
   }
 
   const handlePause = async () => {
