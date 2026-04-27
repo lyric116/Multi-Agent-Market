@@ -64,6 +64,14 @@ class ConcurrentWebSocket:
         self.active_sends -= 1
 
 
+class FakeProtocol:
+    def __init__(self, config, server_state, app_state, _loop=None):
+        self.config = config
+        self.server_state = server_state
+        self.app_state = app_state
+        self.loop = _loop
+
+
 class Step6ServerApiTests(unittest.TestCase):
     def setUp(self) -> None:
         DummyThread.instances = []
@@ -161,6 +169,34 @@ class Step6ServerApiTests(unittest.TestCase):
         self.assertTrue(ws.accepted)
         self.assertEqual(len(ws.sent), 2)
         self.assertFalse(ws.overlap_detected)
+
+    def test_uvicorn_keepalive_patch_disables_default_ping_values(self) -> None:
+        PatchedProtocol = type("PatchedProtocol", (FakeProtocol,), {})
+        server_main._patch_uvicorn_protocol_keepalive(PatchedProtocol)
+
+        config = type(
+            "Config",
+            (),
+            {"ws_ping_interval": 20.0, "ws_ping_timeout": 20.0},
+        )()
+        PatchedProtocol(config, object(), {})
+
+        self.assertIsNone(config.ws_ping_interval)
+        self.assertIsNone(config.ws_ping_timeout)
+
+    def test_uvicorn_keepalive_patch_preserves_explicit_custom_values(self) -> None:
+        PatchedProtocol = type("PatchedProtocolCustom", (FakeProtocol,), {})
+        server_main._patch_uvicorn_protocol_keepalive(PatchedProtocol)
+
+        config = type(
+            "Config",
+            (),
+            {"ws_ping_interval": 5.0, "ws_ping_timeout": 8.0},
+        )()
+        PatchedProtocol(config, object(), {})
+
+        self.assertEqual(config.ws_ping_interval, 5.0)
+        self.assertEqual(config.ws_ping_timeout, 8.0)
 
 
 if __name__ == "__main__":

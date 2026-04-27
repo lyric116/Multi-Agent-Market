@@ -42,6 +42,52 @@ load_dotenv(_env_file, override=True)
 logger = setup_logger(__name__)
 
 
+def _patch_uvicorn_protocol_keepalive(protocol_cls: Any) -> bool:
+    if protocol_cls is None or getattr(protocol_cls, "_multiagent_keepalive_patch", False):
+        return False
+
+    original_init = protocol_cls.__init__
+
+    def patched_init(self, config, server_state, app_state, _loop=None):
+        if (
+            getattr(config, "ws_ping_interval", None) == 20.0
+            and getattr(config, "ws_ping_timeout", None) == 20.0
+        ):
+            config.ws_ping_interval = None
+            config.ws_ping_timeout = None
+        return original_init(self, config, server_state, app_state, _loop)
+
+    protocol_cls.__init__ = patched_init
+    protocol_cls._multiagent_keepalive_patch = True
+    return True
+
+
+def _patch_uvicorn_websocket_keepalive() -> bool:
+    patched = False
+    try:
+        from uvicorn.protocols.websockets.websockets_impl import WebSocketProtocol
+
+        patched = _patch_uvicorn_protocol_keepalive(WebSocketProtocol) or patched
+    except Exception:
+        pass
+
+    try:
+        from uvicorn.protocols.websockets.websockets_sansio_impl import (
+            WebSocketsSansIOProtocol,
+        )
+
+        patched = _patch_uvicorn_protocol_keepalive(WebSocketsSansIOProtocol) or patched
+    except Exception:
+        pass
+
+    return patched
+
+
+_UVICORN_KEEPALIVE_PATCHED = _patch_uvicorn_websocket_keepalive()
+if _UVICORN_KEEPALIVE_PATCHED:
+    logger.info("Patched uvicorn websocket keepalive defaults to avoid concurrent ping writes")
+
+
 def _default_llm_status() -> Dict[str, Any]:
     return build_llm_status(
         requested=False,
@@ -770,4 +816,11 @@ async def websocket_endpoint(ws: WebSocket):
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("src.server.main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run(
+        "src.server.main:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=True,
+        ws_ping_interval=None,
+        ws_ping_timeout=None,
+    )
