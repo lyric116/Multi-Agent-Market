@@ -1,0 +1,38 @@
+{
+  "featured_scenarios": [
+    {
+      "scenario_id": "A2",
+      "title": "有新闻",
+      "description": "开启新闻，观察 trace 与 Advisor 是否引用新闻。",
+      "experiment_name": "showcase_A2_with_news",
+      "random_seed": 11,
+      "output_path": "outputs/experiments/showcase/A2.json"
+    },
+    {
+      "scenario_id": "B2",
+      "title": "有风控",
+      "description": "开启风控，记录拒单数与审计原因。",
+      "experiment_name": "showcase_B2_with_risk",
+      "random_seed": 13,
+      "output_path": "outputs/experiments/showcase/B2.json"
+    },
+    {
+      "scenario_id": "C2",
+      "title": "规则 + LLM策略",
+      "description": "规则 Agent 基础上加入 StrategyAgent；无 API 时自动退化到 mock strategy。",
+      "experiment_name": "showcase_C2_rules_plus_llm",
+      "random_seed": 17,
+      "output_path": "outputs/experiments/showcase/C2.json"
+    },
+    {
+      "scenario_id": "D2",
+      "title": "多 Agent 辩论建议",
+      "description": "Bull/Bear/Risk/Advisor/Evaluator 联动，展示辩论与综合建议。",
+      "experiment_name": "showcase_D2_multi_agent_debate",
+      "random_seed": 23,
+      "output_path": "outputs/experiments/showcase/D2.json"
+    }
+  ],
+  "mock_mode_command": "env LLM_API_KEY= GLM_API_KEY= ZHIPU_API_KEY= BIGMODEL_API_KEY= OPENAI_API_KEY= MINIMAX_API_KEY= DEEPSEEK_API_KEY= DASHSCOPE_API_KEY= OPENROUTER_API_KEY= ./.venv/bin/python -c \"from src.experiments.showcase import run_showcase_suite; run_showcase_suite(output_dir='outputs/experiments/demo_mock')\"",
+  "demo_goal": "在 5 到 8 分钟内依次展示新闻冲击、风控拦截、LLM/mock 决策 trace、多 Agent 辩论与实验报告。"
+}

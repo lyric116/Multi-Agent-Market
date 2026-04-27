@@ -1,0 +1,26 @@
+{
+  "experiment_name": "showcase_C1_rules_only",
+  "headline": "当前配置总体持平，说明机制变化更多体现在行为而非收益。 风控模块在本次实验中拦截了 3 次订单，确实改变了行为路径。",
+  "highlights": [
+    "总收益率 0.00%，最大回撤 0.00%。",
+    "总成交 0 笔，风控拒单 3 次。",
+    "Advisor 命中率 57.14% ，平均置信度 35.50。"
+  ],
+  "caveats": [
+    "结论仅适用于当前模拟数据、参数和随机种子。",
+    "若启用了 mock LLM 或启发式代理，结果不代表真实在线模型表现。",
+    "系统定位为模拟研究与演示，不构成实盘投资建议。"
+  ],
+  "suggested_talking_points": [
+    "先展示价格与成交，再展示 Agent trace 与风控拒单。",
+    "用收益/回撤/命中率说明机制变化，不夸大收益能力。",
+    "强调这是多智能体投研与风险演练系统，而非自动实盘承诺。"
+  ],
+  "metrics_snapshot": {
+    "total_return_pct": 0.0,
+    "max_drawdown": 0.0,
+    "trade_count": 0,
+    "risk_reject_count": 3,
+    "hold_decisions": 2
+  }
+}

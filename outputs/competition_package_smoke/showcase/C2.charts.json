@@ -1,0 +1,311 @@
+{
+  "price_series": [
+    {
+      "step": 1,
+      "date": "2024-01-02",
+      "symbol": "AAPL",
+      "price": 184.532
+    },
+    {
+      "step": 2,
+      "date": "2024-01-03",
+      "symbol": "AAPL",
+      "price": 183.151
+    },
+    {
+      "step": 3,
+      "date": "2024-01-04",
+      "symbol": "AAPL",
+      "price": 180.824
+    },
+    {
+      "step": 4,
+      "date": "2024-01-05",
+      "symbol": "AAPL",
+      "price": 180.099
+    },
+    {
+      "step": 5,
+      "date": "2024-01-08",
+      "symbol": "AAPL",
+      "price": 184.453
+    },
+    {
+      "step": 6,
+      "date": "2024-01-09",
+      "symbol": "AAPL",
+      "price": 184.036
+    },
+    {
+      "step": 7,
+      "date": "2024-01-10",
+      "symbol": "AAPL",
+      "price": 185.079
+    },
+    {
+      "step": 8,
+      "date": "2024-01-11",
+      "symbol": "AAPL",
+      "price": 184.482
+    }
+  ],
+  "spread_series": [],
+  "volume_series": [],
+  "depth_series": [
+    {
+      "step": 1,
+      "date": "2024-01-02",
+      "symbol": "AAPL",
+      "depth": 5.0
+    },
+    {
+      "step": 2,
+      "date": "2024-01-03",
+      "symbol": "AAPL",
+      "depth": 10.0
+    },
+    {
+      "step": 3,
+      "date": "2024-01-04",
+      "symbol": "AAPL",
+      "depth": 15.0
+    },
+    {
+      "step": 4,
+      "date": "2024-01-05",
+      "symbol": "AAPL",
+      "depth": 15.0
+    },
+    {
+      "step": 5,
+      "date": "2024-01-08",
+      "symbol": "AAPL",
+      "depth": 15.0
+    },
+    {
+      "step": 6,
+      "date": "2024-01-09",
+      "symbol": "AAPL",
+      "depth": 15.0
+    },
+    {
+      "step": 7,
+      "date": "2024-01-10",
+      "symbol": "AAPL",
+      "depth": 20.0
+    },
+    {
+      "step": 8,
+      "date": "2024-01-11",
+      "symbol": "AAPL",
+      "depth": 25.0
+    }
+  ],
+  "agent_value_series": [
+    {
+      "step": 1,
+      "date": "2024-01-02",
+      "agent_id": "mm-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 1,
+      "date": "2024-01-02",
+      "agent_id": "mom-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 1,
+      "date": "2024-01-02",
+      "agent_id": "strategy-agent-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 2,
+      "date": "2024-01-03",
+      "agent_id": "mm-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 2,
+      "date": "2024-01-03",
+      "agent_id": "mom-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 2,
+      "date": "2024-01-03",
+      "agent_id": "strategy-agent-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 3,
+      "date": "2024-01-04",
+      "agent_id": "mm-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 3,
+      "date": "2024-01-04",
+      "agent_id": "mom-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 3,
+      "date": "2024-01-04",
+      "agent_id": "strategy-agent-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 4,
+      "date": "2024-01-05",
+      "agent_id": "mm-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 4,
+      "date": "2024-01-05",
+      "agent_id": "mom-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 4,
+      "date": "2024-01-05",
+      "agent_id": "strategy-agent-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 5,
+      "date": "2024-01-08",
+      "agent_id": "mm-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 5,
+      "date": "2024-01-08",
+      "agent_id": "mom-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 5,
+      "date": "2024-01-08",
+      "agent_id": "strategy-agent-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 6,
+      "date": "2024-01-09",
+      "agent_id": "mm-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 6,
+      "date": "2024-01-09",
+      "agent_id": "mom-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 6,
+      "date": "2024-01-09",
+      "agent_id": "strategy-agent-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 7,
+      "date": "2024-01-10",
+      "agent_id": "mm-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 7,
+      "date": "2024-01-10",
+      "agent_id": "mom-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 7,
+      "date": "2024-01-10",
+      "agent_id": "strategy-agent-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 8,
+      "date": "2024-01-11",
+      "agent_id": "mm-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 8,
+      "date": "2024-01-11",
+      "agent_id": "mom-1",
+      "portfolio_value": 100000.0
+    },
+    {
+      "step": 8,
+      "date": "2024-01-11",
+      "agent_id": "strategy-agent-1",
+      "portfolio_value": 100000.0
+    }
+  ],
+  "advisor_series": [
+    {
+      "step": 1,
+      "symbol": "AAPL",
+      "action": "观望",
+      "confidence": 20,
+      "current_price": 184.53
+    },
+    {
+      "step": 2,
+      "symbol": "AAPL",
+      "action": "观望",
+      "confidence": 20,
+      "current_price": 183.15
+    },
+    {
+      "step": 3,
+      "symbol": "AAPL",
+      "action": "减仓",
+      "confidence": 66,
+      "current_price": 180.82
+    },
+    {
+      "step": 4,
+      "symbol": "AAPL",
+      "action": "减仓",
+      "confidence": 66,
+      "current_price": 180.1
+    },
+    {
+      "step": 5,
+      "symbol": "AAPL",
+      "action": "观望",
+      "confidence": 28,
+      "current_price": 184.45
+    },
+    {
+      "step": 6,
+      "symbol": "AAPL",
+      "action": "观望",
+      "confidence": 28,
+      "current_price": 184.04
+    },
+    {
+      "step": 7,
+      "symbol": "AAPL",
+      "action": "观望",
+      "confidence": 28,
+      "current_price": 185.08
+    },
+    {
+      "step": 8,
+      "symbol": "AAPL",
+      "action": "观望",
+      "confidence": 28,
+      "current_price": 184.48
+    }
+  ],
+  "risk_reject_reasons": {
+    "下单频率超限": 3
+  }
+}

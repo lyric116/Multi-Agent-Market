@@ -30,3 +30,7 @@ frontend/.vite/
 
 # Logs
 *.log
+
+.codex
+.idea/
+.claude/

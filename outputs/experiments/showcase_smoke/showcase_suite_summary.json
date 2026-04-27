@@ -1,0 +1,455 @@
+{
+  "output_dir": "outputs/experiments/showcase_smoke",
+  "case_ids": [
+    "A1",
+    "A2",
+    "B1",
+    "B2",
+    "C1",
+    "C2",
+    "C3",
+    "D1",
+    "D2"
+  ],
+  "cases": [
+    {
+      "scenario_id": "A1",
+      "group_id": "A",
+      "title": "无新闻",
+      "description": "关闭新闻，观察价格与建议是否更平滑。",
+      "output_path": "outputs/experiments/showcase_smoke/A1.json",
+      "summary": {
+        "completed_steps": 8,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "news_event_count": 0,
+        "advisor_card_count": 8,
+        "final_agent_values": {
+          "mm-1": 100000.0,
+          "mock-strategy-1": 100000.0
+        },
+        "transaction_cost_bps": 0.0,
+        "slippage_bps": 0.0
+      },
+      "metrics": {
+        "total_return": 0.0,
+        "max_drawdown": 0.0,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "price_volatility": 0.0111,
+        "avg_volume": 0.0,
+        "hold_decisions": 10,
+        "advisor_hit_rate": 0.5714,
+        "advisor_avg_confidence": 35.5
+      },
+      "uses_mock_agents": true
+    },
+    {
+      "scenario_id": "A2",
+      "group_id": "A",
+      "title": "有新闻",
+      "description": "开启新闻，观察 trace 与 Advisor 是否引用新闻。",
+      "output_path": "outputs/experiments/showcase_smoke/A2.json",
+      "summary": {
+        "completed_steps": 8,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "news_event_count": 8,
+        "advisor_card_count": 8,
+        "final_agent_values": {
+          "mm-1": 100000.0,
+          "mock-strategy-1": 100000.0
+        },
+        "transaction_cost_bps": 0.0,
+        "slippage_bps": 0.0
+      },
+      "metrics": {
+        "total_return": 0.0,
+        "max_drawdown": 0.0,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "price_volatility": 0.0111,
+        "avg_volume": 0.0,
+        "hold_decisions": 10,
+        "advisor_hit_rate": 0.5714,
+        "advisor_avg_confidence": 35.5
+      },
+      "uses_mock_agents": true
+    },
+    {
+      "scenario_id": "B1",
+      "group_id": "B",
+      "title": "无风控",
+      "description": "关闭风控，观察异常下单更容易放行。",
+      "output_path": "outputs/experiments/showcase_smoke/B1.json",
+      "summary": {
+        "completed_steps": 8,
+        "trade_count": 0,
+        "risk_reject_count": 0,
+        "news_event_count": 8,
+        "advisor_card_count": 8,
+        "final_agent_values": {
+          "mm-1": 100000.0,
+          "mom-1": 100000.0
+        },
+        "transaction_cost_bps": 0.0,
+        "slippage_bps": 0.0
+      },
+      "metrics": {
+        "total_return": 0.0,
+        "max_drawdown": 0.0,
+        "trade_count": 0,
+        "risk_reject_count": 0,
+        "price_volatility": 0.0111,
+        "avg_volume": 0.0,
+        "hold_decisions": 2,
+        "advisor_hit_rate": 0.5714,
+        "advisor_avg_confidence": 42.875
+      },
+      "uses_mock_agents": false
+    },
+    {
+      "scenario_id": "B2",
+      "group_id": "B",
+      "title": "有风控",
+      "description": "开启风控，记录拒单数与审计原因。",
+      "output_path": "outputs/experiments/showcase_smoke/B2.json",
+      "summary": {
+        "completed_steps": 8,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "news_event_count": 8,
+        "advisor_card_count": 8,
+        "final_agent_values": {
+          "mm-1": 100000.0,
+          "mom-1": 100000.0
+        },
+        "transaction_cost_bps": 0.0,
+        "slippage_bps": 0.0
+      },
+      "metrics": {
+        "total_return": 0.0,
+        "max_drawdown": 0.0,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "price_volatility": 0.0111,
+        "avg_volume": 0.0,
+        "hold_decisions": 2,
+        "advisor_hit_rate": 0.5714,
+        "advisor_avg_confidence": 35.5
+      },
+      "uses_mock_agents": false
+    },
+    {
+      "scenario_id": "C1",
+      "group_id": "C",
+      "title": "纯规则 Agent",
+      "description": "只使用规则 Agent，作为基准组。",
+      "output_path": "outputs/experiments/showcase_smoke/C1.json",
+      "summary": {
+        "completed_steps": 8,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "news_event_count": 8,
+        "advisor_card_count": 8,
+        "final_agent_values": {
+          "mm-1": 100000.0,
+          "mom-1": 100000.0
+        },
+        "transaction_cost_bps": 0.0,
+        "slippage_bps": 0.0
+      },
+      "metrics": {
+        "total_return": 0.0,
+        "max_drawdown": 0.0,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "price_volatility": 0.0111,
+        "avg_volume": 0.0,
+        "hold_decisions": 2,
+        "advisor_hit_rate": 0.5714,
+        "advisor_avg_confidence": 35.5
+      },
+      "uses_mock_agents": false
+    },
+    {
+      "scenario_id": "C2",
+      "group_id": "C",
+      "title": "规则 + LLM策略",
+      "description": "规则 Agent 基础上加入 StrategyAgent；无 API 时自动退化到 mock strategy。",
+      "output_path": "outputs/experiments/showcase_smoke/C2.json",
+      "summary": {
+        "completed_steps": 8,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "news_event_count": 8,
+        "advisor_card_count": 8,
+        "final_agent_values": {
+          "mm-1": 100000.0,
+          "mom-1": 100000.0,
+          "strategy-agent-1": 100000.0
+        },
+        "transaction_cost_bps": 0.0,
+        "slippage_bps": 0.0
+      },
+      "metrics": {
+        "total_return": 0.0,
+        "max_drawdown": 0.0,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "price_volatility": 0.0111,
+        "avg_volume": 0.0,
+        "hold_decisions": 10,
+        "advisor_hit_rate": 0.5714,
+        "advisor_avg_confidence": 35.5
+      },
+      "uses_mock_agents": true
+    },
+    {
+      "scenario_id": "C3",
+      "group_id": "C",
+      "title": "做市 + LLM策略",
+      "description": "移除规则动量，只保留做市与 StrategyAgent。",
+      "output_path": "outputs/experiments/showcase_smoke/C3.json",
+      "summary": {
+        "completed_steps": 8,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "news_event_count": 8,
+        "advisor_card_count": 8,
+        "final_agent_values": {
+          "mm-1": 100000.0,
+          "strategy-agent-1": 100000.0
+        },
+        "transaction_cost_bps": 0.0,
+        "slippage_bps": 0.0
+      },
+      "metrics": {
+        "total_return": 0.0,
+        "max_drawdown": 0.0,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "price_volatility": 0.0111,
+        "avg_volume": 0.0,
+        "hold_decisions": 10,
+        "advisor_hit_rate": 0.5714,
+        "advisor_avg_confidence": 35.5
+      },
+      "uses_mock_agents": true
+    },
+    {
+      "scenario_id": "D1",
+      "group_id": "D",
+      "title": "单 Agent 直接建议",
+      "description": "单个策略 Agent 直接给出建议。",
+      "output_path": "outputs/experiments/showcase_smoke/D1.json",
+      "summary": {
+        "completed_steps": 8,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "news_event_count": 8,
+        "advisor_card_count": 8,
+        "final_agent_values": {
+          "mm-1": 100000.0,
+          "mock-strategy-1": 100000.0
+        },
+        "transaction_cost_bps": 0.0,
+        "slippage_bps": 0.0
+      },
+      "metrics": {
+        "total_return": 0.0,
+        "max_drawdown": 0.0,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "price_volatility": 0.0111,
+        "avg_volume": 0.0,
+        "hold_decisions": 10,
+        "advisor_hit_rate": 0.5714,
+        "advisor_avg_confidence": 35.5
+      },
+      "uses_mock_agents": true
+    },
+    {
+      "scenario_id": "D2",
+      "group_id": "D",
+      "title": "多 Agent 辩论建议",
+      "description": "Bull/Bear/Risk/Advisor/Evaluator 联动，展示辩论与综合建议。",
+      "output_path": "outputs/experiments/showcase_smoke/D2.json",
+      "summary": {
+        "completed_steps": 8,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "news_event_count": 8,
+        "advisor_card_count": 8,
+        "final_agent_values": {
+          "mm-1": 100000.0
+        },
+        "transaction_cost_bps": 0.0,
+        "slippage_bps": 0.0
+      },
+      "metrics": {
+        "total_return": 0.0,
+        "max_drawdown": 0.0,
+        "trade_count": 0,
+        "risk_reject_count": 3,
+        "price_volatility": 0.0111,
+        "avg_volume": 0.0,
+        "hold_decisions": 2,
+        "advisor_hit_rate": 0.5714,
+        "advisor_avg_confidence": 39.375
+      },
+      "uses_mock_agents": true
+    }
+  ],
+  "comparisons": {
+    "A": {
+      "case_ids": [
+        "A1",
+        "A2"
+      ],
+      "titles": {
+        "A1": "无新闻",
+        "A2": "有新闻"
+      },
+      "metric_matrix": {
+        "A1": {
+          "total_return": 0.0,
+          "max_drawdown": 0.0,
+          "trade_count": 0,
+          "risk_reject_count": 3,
+          "price_volatility": 0.0111,
+          "avg_volume": 0.0,
+          "hold_decisions": 10,
+          "advisor_hit_rate": 0.5714,
+          "advisor_avg_confidence": 35.5
+        },
+        "A2": {
+          "total_return": 0.0,
+          "max_drawdown": 0.0,
+          "trade_count": 0,
+          "risk_reject_count": 3,
+          "price_volatility": 0.0111,
+          "avg_volume": 0.0,
+          "hold_decisions": 10,
+          "advisor_hit_rate": 0.5714,
+          "advisor_avg_confidence": 35.5
+        }
+      }
+    },
+    "B": {
+      "case_ids": [
+        "B1",
+        "B2"
+      ],
+      "titles": {
+        "B1": "无风控",
+        "B2": "有风控"
+      },
+      "metric_matrix": {
+        "B1": {
+          "total_return": 0.0,
+          "max_drawdown": 0.0,
+          "trade_count": 0,
+          "risk_reject_count": 0,
+          "price_volatility": 0.0111,
+          "avg_volume": 0.0,
+          "hold_decisions": 2,
+          "advisor_hit_rate": 0.5714,
+          "advisor_avg_confidence": 42.875
+        },
+        "B2": {
+          "total_return": 0.0,
+          "max_drawdown": 0.0,
+          "trade_count": 0,
+          "risk_reject_count": 3,
+          "price_volatility": 0.0111,
+          "avg_volume": 0.0,
+          "hold_decisions": 2,
+          "advisor_hit_rate": 0.5714,
+          "advisor_avg_confidence": 35.5
+        }
+      }
+    },
+    "C": {
+      "case_ids": [
+        "C1",
+        "C2",
+        "C3"
+      ],
+      "titles": {
+        "C1": "纯规则 Agent",
+        "C2": "规则 + LLM策略",
+        "C3": "做市 + LLM策略"
+      },
+      "metric_matrix": {
+        "C1": {
+          "total_return": 0.0,
+          "max_drawdown": 0.0,
+          "trade_count": 0,
+          "risk_reject_count": 3,
+          "price_volatility": 0.0111,
+          "avg_volume": 0.0,
+          "hold_decisions": 2,
+          "advisor_hit_rate": 0.5714,
+          "advisor_avg_confidence": 35.5
+        },
+        "C2": {
+          "total_return": 0.0,
+          "max_drawdown": 0.0,
+          "trade_count": 0,
+          "risk_reject_count": 3,
+          "price_volatility": 0.0111,
+          "avg_volume": 0.0,
+          "hold_decisions": 10,
+          "advisor_hit_rate": 0.5714,
+          "advisor_avg_confidence": 35.5
+        },
+        "C3": {
+          "total_return": 0.0,
+          "max_drawdown": 0.0,
+          "trade_count": 0,
+          "risk_reject_count": 3,
+          "price_volatility": 0.0111,
+          "avg_volume": 0.0,
+          "hold_decisions": 10,
+          "advisor_hit_rate": 0.5714,
+          "advisor_avg_confidence": 35.5
+        }
+      }
+    },
+    "D": {
+      "case_ids": [
+        "D1",
+        "D2"
+      ],
+      "titles": {
+        "D1": "单 Agent 直接建议",
+        "D2": "多 Agent 辩论建议"
+      },
+      "metric_matrix": {
+        "D1": {
+          "total_return": 0.0,
+          "max_drawdown": 0.0,
+          "trade_count": 0,
+          "risk_reject_count": 3,
+          "price_volatility": 0.0111,
+          "avg_volume": 0.0,
+          "hold_decisions": 10,
+          "advisor_hit_rate": 0.5714,
+          "advisor_avg_confidence": 35.5
+        },
+        "D2": {
+          "total_return": 0.0,
+          "max_drawdown": 0.0,
+          "trade_count": 0,
+          "risk_reject_count": 3,
+          "price_volatility": 0.0111,
+          "avg_volume": 0.0,
+          "hold_decisions": 2,
+          "advisor_hit_rate": 0.5714,
+          "advisor_avg_confidence": 39.375
+        }
+      }
+    }
+  }
+}
