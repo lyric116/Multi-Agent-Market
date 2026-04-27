@@ -13,6 +13,7 @@ import asyncio
 import threading
 import time
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -213,9 +214,15 @@ state = SimState()
 
 
 # ---------- WebSocket 管理 ----------
+@dataclass(slots=True)
+class ManagedConnection:
+    websocket: WebSocket
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
 class ConnectionManager:
     def __init__(self):
-        self.connections: List[WebSocket] = []
+        self.connections: List[ManagedConnection] = []
         self._loop: asyncio.AbstractEventLoop | None = None
         self._loop_lock = threading.Lock()
 
@@ -227,22 +234,75 @@ class ConnectionManager:
         with self._loop_lock:
             return self._loop
 
-    async def connect(self, ws: WebSocket):
+    def _find_connection(self, ws: WebSocket) -> ManagedConnection | None:
+        for conn in self.connections:
+            if conn.websocket is ws:
+                return conn
+        return None
+
+    async def connect(self, ws: WebSocket) -> ManagedConnection:
         await ws.accept()
-        self.connections.append(ws)
+        conn = ManagedConnection(websocket=ws)
+        self.connections.append(conn)
         logger.info("WebSocket connected: total_connections=%s", len(self.connections))
+        return conn
 
     def disconnect(self, ws: WebSocket):
-        if ws in self.connections:
-            self.connections.remove(ws)
+        conn = self._find_connection(ws)
+        if conn is None:
+            return
+        self.connections.remove(conn)
         logger.info("WebSocket disconnected: total_connections=%s", len(self.connections))
+
+    async def _send_json(self, conn: ManagedConnection, msg: dict):
+        async with conn.send_lock:
+            await conn.websocket.send_json(msg)
+
+    async def _send_text(self, conn: ManagedConnection, text: str):
+        async with conn.send_lock:
+            await conn.websocket.send_text(text)
+
+    async def send_json(self, ws: WebSocket, msg: dict) -> bool:
+        conn = self._find_connection(ws)
+        if conn is None:
+            return False
+        try:
+            await self._send_json(conn, msg)
+            return True
+        except Exception as exc:
+            self.disconnect(ws)
+            logger.warning(
+                "WebSocket direct send failed: message_type=%s step=%s remaining_connections=%s error=%s",
+                msg.get("type"),
+                msg.get("step"),
+                len(self.connections),
+                exc,
+            )
+            return False
+
+    async def send_text(self, ws: WebSocket, text: str) -> bool:
+        conn = self._find_connection(ws)
+        if conn is None:
+            return False
+        try:
+            await self._send_text(conn, text)
+            return True
+        except Exception as exc:
+            self.disconnect(ws)
+            logger.warning(
+                "WebSocket text send failed: text=%s remaining_connections=%s error=%s",
+                text,
+                len(self.connections),
+                exc,
+            )
+            return False
 
     async def broadcast(self, msg: dict):
         for conn in self.connections[:]:
             try:
-                await conn.send_json(msg)
+                await self._send_json(conn, msg)
             except Exception as exc:
-                self.connections.remove(conn)
+                self.disconnect(conn.websocket)
                 logger.warning(
                     "WebSocket broadcast failed: message_type=%s step=%s remaining_connections=%s error=%s",
                     msg.get("type"),
@@ -692,12 +752,18 @@ async def websocket_endpoint(ws: WebSocket):
         with state._lock:
             initial_payload = _state_payload() if state.active else None
         if initial_payload is not None:
-            await ws.send_json(initial_payload)
+            if not await manager.send_json(ws, initial_payload):
+                return
         while True:
             data = await ws.receive_text()
             if data == "ping":
-                await ws.send_text("pong")
+                if not await manager.send_text(ws, "pong"):
+                    return
     except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.warning("WebSocket endpoint failed: error=%s", exc)
+    finally:
         manager.disconnect(ws)
 
 

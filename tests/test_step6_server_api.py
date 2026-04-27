@@ -39,6 +39,31 @@ class DummyLoop:
         return False
 
 
+class ConcurrentWebSocket:
+    def __init__(self) -> None:
+        self.accepted = False
+        self.sent = []
+        self.active_sends = 0
+        self.overlap_detected = False
+
+    async def accept(self) -> None:
+        self.accepted = True
+
+    async def send_json(self, payload) -> None:
+        await self._record("json", payload)
+
+    async def send_text(self, payload) -> None:
+        await self._record("text", payload)
+
+    async def _record(self, kind: str, payload) -> None:
+        if self.active_sends > 0:
+            self.overlap_detected = True
+        self.active_sends += 1
+        await asyncio.sleep(0)
+        self.sent.append((kind, payload))
+        self.active_sends -= 1
+
+
 class Step6ServerApiTests(unittest.TestCase):
     def setUp(self) -> None:
         DummyThread.instances = []
@@ -119,6 +144,23 @@ class Step6ServerApiTests(unittest.TestCase):
 
         mock_broadcast.assert_called_once_with({"type": "done", "step": 12})
         self.assertEqual(future.timeouts, [2.5])
+
+    def test_connection_manager_serializes_broadcast_and_pong_sends(self) -> None:
+        async def scenario() -> ConcurrentWebSocket:
+            manager = server_main.ConnectionManager()
+            ws = ConcurrentWebSocket()
+            await manager.connect(ws)
+            await asyncio.gather(
+                manager.send_json(ws, {"type": "tick", "step": 8}),
+                manager.send_text(ws, "pong"),
+            )
+            return ws
+
+        ws = asyncio.run(scenario())
+
+        self.assertTrue(ws.accepted)
+        self.assertEqual(len(ws.sent), 2)
+        self.assertFalse(ws.overlap_detected)
 
 
 if __name__ == "__main__":
