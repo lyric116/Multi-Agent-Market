@@ -52,6 +52,36 @@ class Step9AdvisorAgentTests(unittest.TestCase):
         self.assertTrue(card["risk"])
         self.assertIn("模拟研究", card["disclaimer"])
 
+    def test_moderate_uptrend_is_less_likely_to_stay_hold(self) -> None:
+        exchange = build_exchange()
+        agent = AdvisorAgent(
+            agent_id="advisor-1",
+            exchange=exchange,
+            symbols=["AAPL"],
+            news_generator=FakeNewsGenerator(),
+            trace_provider=lambda: [],
+        )
+
+        card = run_prices(agent, exchange, [100.0, 101.0, 102.1])
+
+        self.assertIn(card["action"], {"买入", "加仓"})
+        self.assertGreaterEqual(card["recommended_position_pct"], 0.35)
+
+    def test_bullish_threshold_is_tunable_per_agent(self) -> None:
+        exchange = build_exchange()
+        agent = AdvisorAgent(
+            agent_id="advisor-1",
+            exchange=exchange,
+            symbols=["AAPL"],
+            news_generator=FakeNewsGenerator(),
+            trace_provider=lambda: [],
+            bullish_trend_return_threshold=0.03,
+        )
+
+        card = run_prices(agent, exchange, [100.0, 101.0, 102.1])
+
+        self.assertEqual(card["action"], "观望")
+
     def test_downtrend_mentions_rebound_risk(self) -> None:
         exchange = build_exchange()
         agent = AdvisorAgent(
@@ -119,6 +149,11 @@ class Step9AdvisorAgentTests(unittest.TestCase):
                 "final_action": "risk_reject",
                 "observation": {"symbol": "AAPL"},
             },
+            {
+                "agent_type": "RiskAgent",
+                "final_action": "risk_reject",
+                "observation": {"symbol": "AAPL"},
+            },
         ]
         agent = AdvisorAgent(
             agent_id="advisor-1",
@@ -133,6 +168,32 @@ class Step9AdvisorAgentTests(unittest.TestCase):
         self.assertEqual(card["action"], "观望")
         self.assertLessEqual(card["confidence"], 30)
         self.assertIn("风控", card["reason"])
+
+    def test_two_risk_rejections_no_longer_force_hold_by_default(self) -> None:
+        exchange = build_exchange()
+        traces = [
+            {
+                "agent_type": "RiskAgent",
+                "final_action": "risk_reject",
+                "observation": {"symbol": "AAPL"},
+            },
+            {
+                "agent_type": "RiskAgent",
+                "final_action": "risk_reject",
+                "observation": {"symbol": "AAPL"},
+            },
+        ]
+        agent = AdvisorAgent(
+            agent_id="advisor-1",
+            exchange=exchange,
+            symbols=["AAPL"],
+            news_generator=FakeNewsGenerator(),
+            trace_provider=lambda: traces,
+        )
+
+        card = run_prices(agent, exchange, [100.0, 101.0, 102.1])
+
+        self.assertIn(card["action"], {"买入", "加仓"})
 
     def test_insufficient_data_returns_conservative_hold(self) -> None:
         exchange = build_exchange()

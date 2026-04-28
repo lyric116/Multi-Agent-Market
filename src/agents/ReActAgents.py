@@ -985,6 +985,16 @@ class AdvisorAgent(BaseAgent):
     """
 
     DISCLAIMER = "仅供模拟研究，不构成实盘投资建议。"
+    DEFAULT_MIN_PRICE_SAMPLES = 3
+    DEFAULT_RISK_REJECT_HOLD_THRESHOLD = 3
+    DEFAULT_BULLISH_TREND_RETURN_THRESHOLD = 0.02
+    DEFAULT_BULLISH_MAX_VOLATILITY = 0.03
+    DEFAULT_BEARISH_TREND_RETURN_THRESHOLD = -0.04
+    DEFAULT_HOLD_MAX_RANGE_RATIO = 0.01
+    DEFAULT_HOLD_HIGH_VOLATILITY_THRESHOLD = 0.035
+    DEFAULT_BASE_HOLD_POSITION = 0.18
+    DEFAULT_BULLISH_POSITION = 0.4
+    DEFAULT_BEARISH_POSITION = 0.12
 
     def __init__(
         self,
@@ -994,6 +1004,17 @@ class AdvisorAgent(BaseAgent):
         news_generator: "NewsGenerator" | None = None,
         trace_provider: Any = None,
         memory_store: Any = None,
+        *,
+        min_price_samples: int = DEFAULT_MIN_PRICE_SAMPLES,
+        risk_reject_hold_threshold: int = DEFAULT_RISK_REJECT_HOLD_THRESHOLD,
+        bullish_trend_return_threshold: float = DEFAULT_BULLISH_TREND_RETURN_THRESHOLD,
+        bullish_max_volatility: float = DEFAULT_BULLISH_MAX_VOLATILITY,
+        bearish_trend_return_threshold: float = DEFAULT_BEARISH_TREND_RETURN_THRESHOLD,
+        hold_max_range_ratio: float = DEFAULT_HOLD_MAX_RANGE_RATIO,
+        hold_high_volatility_threshold: float = DEFAULT_HOLD_HIGH_VOLATILITY_THRESHOLD,
+        base_hold_position_pct: float = DEFAULT_BASE_HOLD_POSITION,
+        bullish_position_pct: float = DEFAULT_BULLISH_POSITION,
+        bearish_position_pct: float = DEFAULT_BEARISH_POSITION,
     ):
         super().__init__(agent_id, exchange, symbols, memory_store)
         self.news_generator = news_generator
@@ -1002,6 +1023,16 @@ class AdvisorAgent(BaseAgent):
         self._latest_cards: List[Dict[str, Any]] = []
         self._price_history: Dict[str, List[float]] = {symbol: [] for symbol in symbols}
         self._spread_history: Dict[str, List[float]] = {symbol: [] for symbol in symbols}
+        self.min_price_samples = max(2, int(min_price_samples))
+        self.risk_reject_hold_threshold = max(1, int(risk_reject_hold_threshold))
+        self.bullish_trend_return_threshold = float(bullish_trend_return_threshold)
+        self.bullish_max_volatility = float(bullish_max_volatility)
+        self.bearish_trend_return_threshold = float(bearish_trend_return_threshold)
+        self.hold_max_range_ratio = float(hold_max_range_ratio)
+        self.hold_high_volatility_threshold = float(hold_high_volatility_threshold)
+        self.base_hold_position_pct = max(0.0, float(base_hold_position_pct))
+        self.bullish_position_pct = max(0.0, float(bullish_position_pct))
+        self.bearish_position_pct = max(0.0, float(bearish_position_pct))
 
     def get_last_trace(self) -> Dict[str, Any]:
         return dict(self._last_trace)
@@ -1131,7 +1162,7 @@ class AdvisorAgent(BaseAgent):
 
         price_value = market_indicators.get("current_price")
         price_samples = int(market_indicators.get("price_samples") or 0)
-        if price_value is None or price_samples < 3:
+        if price_value is None or price_samples < self.min_price_samples:
             return {
                 "symbol": symbol,
                 "current_price": None if price_value is None else round(float(price_value), 2),
@@ -1144,7 +1175,7 @@ class AdvisorAgent(BaseAgent):
                 "reason": "数据不足，建议观望，等待更多价格与行为样本。",
                 "risk": "在样本不足时强行判断容易放大噪声。",
                 "counter_view": "若后续价格形成明确趋势，可重新评估方向。",
-                "trigger": "至少积累 3 个以上有效价格点后再生成方向性建议。",
+                "trigger": f"至少积累 {self.min_price_samples} 个以上有效价格点后再生成方向性建议。",
                 "data_summary": f"价格样本={price_samples}，当前无法确认趋势。",
                 "disclaimer": self.DISCLAIMER,
                 "status": "insufficient_data",
@@ -1171,13 +1202,13 @@ class AdvisorAgent(BaseAgent):
 
         action = "观望"
         confidence = 45
-        recommended_position = 0.15
+        recommended_position = self.base_hold_position_pct
         reason = "价格缺乏明确方向，当前以等待更清晰信号为主。"
         risk = "若区间突然突破，观望会带来踏空或延迟止损风险。"
         counter_view = "若价格和 Agent 行为同步转强，可从观望切换到低仓位试错。"
         trigger = "等待价格脱离近期区间并保持 2 个周期以上。"
 
-        if risk_rejects >= 2:
+        if risk_rejects >= self.risk_reject_hold_threshold:
             action = "观望"
             confidence = 28
             recommended_position = 0.05
@@ -1186,42 +1217,60 @@ class AdvisorAgent(BaseAgent):
             counter_view = "若拒单明显减少且价差回归正常，可恢复趋势判断。"
             trigger = "连续两个周期无风控拒单，且价格波动恢复稳定。"
         elif (
-            trend_return >= 0.03
-            and volatility <= 0.025
+            trend_return >= self.bullish_trend_return_threshold
+            and volatility <= self.bullish_max_volatility
             and breakout_signal != "down_breakdown"
             and not risk_indicators.get("high_volatility")
         ):
             action = "加仓" if buy_count >= sell_count else "买入"
             confidence = 68
-            recommended_position = 0.35
+            recommended_position = self.bullish_position_pct
             reason = "近期价格持续抬升，短线趋势偏强，适合低到中等仓位顺势跟随。"
             risk = "趋势延续但情绪升温后，追高回撤风险会快速放大。"
             counter_view = "若成交跟进不足或风控开始拒单，上涨可能只是短期脉冲。"
             trigger = "价格继续维持上破结构，且 Agent 行为未转向防守。"
-        elif trend_return <= -0.03 or breakout_signal == "down_breakdown":
+        elif trend_return <= self.bearish_trend_return_threshold or breakout_signal == "down_breakdown":
             action = "减仓"
             confidence = 66
-            recommended_position = 0.1
+            recommended_position = self.bearish_position_pct
             reason = "近期价格连续走弱，弱势结构尚未修复，更适合先降仓位。"
             risk = "下跌后随时可能出现技术性反弹，过度悲观会增加反抽损失。"
             counter_view = "若价格快速收复近期中位区间，减仓判断需要回撤重估。"
             trigger = "若价格继续走弱且卖盘占优，可继续保持防守姿态。"
-        elif range_ratio <= 0.015 or volatility >= 0.03 or breakout_signal == "range":
+        elif (
+            range_ratio <= self.hold_max_range_ratio
+            or volatility >= self.hold_high_volatility_threshold
+            or breakout_signal == "range"
+        ):
             action = "观望"
             confidence = 42
-            recommended_position = 0.1
+            recommended_position = min(self.base_hold_position_pct, 0.12)
             reason = "价格处于震荡或噪声主导阶段，当前不适合给出强方向判断。"
             risk = "震荡末端可能演化成突破，观望会牺牲一部分先手。"
             counter_view = "若后续出现放量突破并且风控平稳，可转向试探性建仓。"
             trigger = "等待价格突破近期高低点，并观察是否连续延续。"
 
         if news_sentiment == "positive" and news_intensity >= 0.025:
-            confidence = max(20, confidence - 8)
-            reason = f"{reason.rstrip('。')}，同时新闻情绪偏正面，强化了当前判断。"
+            if action in {"买入", "加仓"}:
+                confidence = min(80, confidence + 6)
+                reason = f"{reason.rstrip('。')}，同时新闻情绪偏正面，强化了当前判断。"
+            elif action in {"减仓", "卖出"}:
+                confidence = max(20, confidence - 8)
+                counter_view = "正面新闻可能带来短线反抽，防守判断需要观察价格是否迅速修复。"
+            else:
+                confidence = min(80, confidence + 2)
+                reason = f"{reason.rstrip('。')}，同时新闻情绪略偏正面，可关注是否出现转强确认。"
             risk = f"{risk.rstrip('。')}，同时需警惕新闻情绪过热带来的追涨风险。"
         elif news_sentiment == "negative" and news_intensity >= 0.025:
-            confidence = max(20, confidence - 5)
-            reason = f"{reason.rstrip('。')}，同时负面新闻正在压制风险偏好。"
+            if action in {"减仓", "卖出"}:
+                confidence = min(80, confidence + 5)
+                reason = f"{reason.rstrip('。')}，同时负面新闻正在压制风险偏好。"
+            elif action in {"买入", "加仓"}:
+                confidence = max(20, confidence - 8)
+                counter_view = "负面新闻可能压制趋势延续，做多判断需要等待情绪修复。"
+            else:
+                confidence = min(80, confidence + 2)
+                risk = f"{risk.rstrip('。')}，同时负面新闻可能放大下破风险。"
             risk = f"{risk.rstrip('。')}，同时需警惕恐慌性抛压后的技术反弹。"
 
         if spread_ratio >= 0.01:
