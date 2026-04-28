@@ -309,6 +309,9 @@ function App() {
       if (event.data === 'pong') return
       const data = JSON.parse(event.data) as TickData | { type: string; llm_status?: LLMStatus; runtime_status?: RuntimeStatus }
       if (data.type === 'done') {
+        if ('prices' in data && 'spreads' in data && 'trades' in data && 'agent_values' in data && 'news' in data) {
+          applyTickData(data as TickData)
+        }
         setSimActive(false)
         if (data.llm_status) setLlmStatus(data.llm_status)
         if (data.runtime_status) setRuntimeStatus(data.runtime_status)
@@ -316,6 +319,9 @@ function App() {
         return
       }
       if (data.type === 'error') {
+        if ('prices' in data && 'spreads' in data && 'trades' in data && 'agent_values' in data && 'news' in data) {
+          applyTickData(data as TickData)
+        }
         setSimActive(false)
         if (data.llm_status) setLlmStatus(data.llm_status)
         if (data.runtime_status) setRuntimeStatus(data.runtime_status)

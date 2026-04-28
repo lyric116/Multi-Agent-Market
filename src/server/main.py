@@ -186,6 +186,41 @@ def _state_payload() -> Dict[str, Any]:
     }
 
 
+def _state_event_payload(event_type: str, **extra: Any) -> Dict[str, Any]:
+    with state._lock:
+        payload = {
+            "type": event_type,
+            "step": state.step,
+            "prices": state.prices,
+            "spreads": state.spreads,
+            "trades": state.trades[-20:],
+            "agent_values": state.agent_values,
+            "news": state.news,
+            "agent_traces": state.agent_traces,
+            "advisor_cards": state.advisor_cards,
+            "advisor_history": state.advisor_history,
+            "llm_status": state.llm_status,
+            "runtime_status": state.runtime_status,
+        }
+    payload.update(extra)
+    return payload
+
+
+def _should_broadcast_tick(
+    *,
+    now_s: float,
+    last_broadcast_s: float | None,
+    interval_s: float,
+    tick_step: int,
+    total_steps: int,
+) -> bool:
+    if tick_step <= 1 or tick_step >= total_steps:
+        return True
+    if last_broadcast_s is None:
+        return True
+    return (now_s - last_broadcast_s) >= interval_s
+
+
 def _append_advisor_history(
     advisor_history: List[Dict[str, Any]],
     current_cards: List[Dict[str, Any]],
@@ -456,12 +491,16 @@ def run_simulation(
     trace_history: List[Dict[str, Any]] = []
     advisor_history: List[Dict[str, Any]] = []
     pause_logged = False
+    last_tick_broadcast_at: float | None = None
     runtime_tracker = RuntimeStatusTracker(total_steps=steps)
     heartbeat_interval_s = _coerce_positive_float(
         os.getenv("APP_RUNTIME_HEARTBEAT_INTERVAL_S"), 10.0
     )
     stall_warning_s = _coerce_positive_float(
         os.getenv("APP_RUNTIME_STALL_WARNING_S"), 30.0
+    )
+    tick_broadcast_interval_s = _coerce_positive_float(
+        os.getenv("APP_WS_TICK_INTERVAL_S"), 0.25
     )
     heartbeat_stop = threading.Event()
 
@@ -1047,7 +1086,16 @@ def run_simulation(
                 state.llm_status = dict(llm_status)
                 state.runtime_status = dict(runtime_status)
 
-            _dispatch_websocket_message(tick)
+            now_s = time.perf_counter()
+            if _should_broadcast_tick(
+                now_s=now_s,
+                last_broadcast_s=last_tick_broadcast_at,
+                interval_s=tick_broadcast_interval_s,
+                tick_step=i + 1,
+                total_steps=steps,
+            ):
+                _dispatch_websocket_message(tick)
+                last_tick_broadcast_at = now_s
             time.sleep(0.05)
     except Exception as exc:
         runtime_status = runtime_tracker.update(
@@ -1073,12 +1121,7 @@ def run_simulation(
                 "reason": f"simulation_error:{exc}",
             }
         _dispatch_websocket_message(
-            {
-                "type": "error",
-                "message": str(exc),
-                "llm_status": dict(state.llm_status),
-                "runtime_status": dict(state.runtime_status),
-            },
+            _state_event_payload("error", message=str(exc)),
             wait=True,
         )
         heartbeat_stop.set()
@@ -1103,12 +1146,7 @@ def run_simulation(
 
     logger.info("Simulation thread completed: completed_step=%s", state.step)
     _dispatch_websocket_message(
-        {
-            "type": "done",
-            "step": state.step,
-            "llm_status": dict(state.llm_status),
-            "runtime_status": dict(state.runtime_status),
-        },
+        _state_event_payload("done"),
         wait=True,
     )
     heartbeat_stop.set()

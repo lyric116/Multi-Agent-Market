@@ -210,6 +210,66 @@ class Step6ServerApiTests(unittest.TestCase):
         self.assertEqual(config.ws_ping_interval, 5.0)
         self.assertEqual(config.ws_ping_timeout, 8.0)
 
+    def test_state_event_payload_includes_full_snapshot(self) -> None:
+        with server_main.state._lock:
+            server_main.state.step = 9
+            server_main.state.prices = {"AAPL": 101.0}
+            server_main.state.spreads = {"AAPL": 0.1}
+            server_main.state.trades = [{"symbol": "AAPL", "price": 101.0}]
+            server_main.state.agent_values = {"mm-1": 100100.0}
+            server_main.state.news = [{"symbol": "AAPL", "news": "x", "step": 9, "change_pct": 0.5}]
+            server_main.state.agent_traces = [{"agent_id": "advisor-agent-1"}]
+            server_main.state.advisor_cards = [{"symbol": "AAPL", "action": "观望"}]
+            server_main.state.advisor_history = [{"symbol": "AAPL", "updated_step": 9}]
+            server_main.state.llm_status = {"requested": False}
+            server_main.state.runtime_status = {"state": "completed"}
+
+        payload = server_main._state_event_payload("done")
+
+        self.assertEqual(payload["type"], "done")
+        self.assertEqual(payload["step"], 9)
+        self.assertEqual(payload["prices"]["AAPL"], 101.0)
+        self.assertEqual(payload["advisor_history"][0]["updated_step"], 9)
+        self.assertEqual(payload["runtime_status"]["state"], "completed")
+
+    def test_should_broadcast_tick_throttles_dense_midstream_updates(self) -> None:
+        self.assertTrue(
+            server_main._should_broadcast_tick(
+                now_s=1.0,
+                last_broadcast_s=None,
+                interval_s=0.25,
+                tick_step=1,
+                total_steps=200,
+            )
+        )
+        self.assertFalse(
+            server_main._should_broadcast_tick(
+                now_s=1.10,
+                last_broadcast_s=1.0,
+                interval_s=0.25,
+                tick_step=9,
+                total_steps=200,
+            )
+        )
+        self.assertTrue(
+            server_main._should_broadcast_tick(
+                now_s=1.30,
+                last_broadcast_s=1.0,
+                interval_s=0.25,
+                tick_step=10,
+                total_steps=200,
+            )
+        )
+        self.assertTrue(
+            server_main._should_broadcast_tick(
+                now_s=1.10,
+                last_broadcast_s=1.0,
+                interval_s=0.25,
+                tick_step=200,
+                total_steps=200,
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
