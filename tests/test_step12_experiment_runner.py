@@ -193,6 +193,18 @@ class Step12ExperimentRunnerTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             ExperimentConfig(symbols=[], agents=[AgentSpec(type="market_maker", agent_id="mm-1")])
 
+    def test_default_agent_mix_uses_more_active_rule_params(self) -> None:
+        config = ExperimentConfig()
+
+        self.assertEqual(config.agents[0].type, "market_maker")
+        self.assertEqual(config.agents[0].params["spread_bps"], 12.0)
+        self.assertEqual(config.agents[0].params["order_size"], 8)
+
+        self.assertEqual(config.agents[1].type, "momentum")
+        self.assertEqual(config.agents[1].params["lookback_period"], 3)
+        self.assertEqual(config.agents[1].params["momentum_threshold"], 0.005)
+        self.assertEqual(config.agents[1].params["order_size"], 12)
+
 
 if __name__ == "__main__":
     unittest.main()

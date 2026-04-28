@@ -312,8 +312,8 @@ class ExperimentRunner:
                 agent_id=spec.agent_id,
                 exchange=exchange,
                 symbols=self.config.symbols,
-                spread_bps=float(params.get("spread_bps", 20.0)),
-                order_size=int(params.get("order_size", 5)),
+                spread_bps=float(params.get("spread_bps", 12.0)),
+                order_size=int(params.get("order_size", 8)),
                 target_position=target_position,
             )
         if agent_type == "momentum":
@@ -322,9 +322,9 @@ class ExperimentRunner:
                 agent_id=spec.agent_id,
                 exchange=exchange,
                 symbols=self.config.symbols,
-                lookback_period=int(params.get("lookback_period", 5)),
-                momentum_threshold=float(params.get("momentum_threshold", 0.01)),
-                order_size=int(params.get("order_size", 10)),
+                lookback_period=int(params.get("lookback_period", 3)),
+                momentum_threshold=float(params.get("momentum_threshold", 0.005)),
+                order_size=int(params.get("order_size", 12)),
             )
         if agent_type == "random":
             return RandomAgent(

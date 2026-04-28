@@ -38,12 +38,12 @@ class ExperimentConfig(BaseModel):
             AgentSpec(
                 type="market_maker",
                 agent_id="mm-1",
-                params={"spread_bps": 20.0, "order_size": 5, "target_position": 50},
+                params={"spread_bps": 12.0, "order_size": 8, "target_position": 50},
             ),
             AgentSpec(
                 type="momentum",
                 agent_id="mom-1",
-                params={"lookback_period": 5, "momentum_threshold": 0.01, "order_size": 10},
+                params={"lookback_period": 3, "momentum_threshold": 0.005, "order_size": 12},
             ),
         ]
     )

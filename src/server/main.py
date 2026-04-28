@@ -879,8 +879,8 @@ def run_simulation(
             agent_id="mm-1",
             exchange=exchange,
             symbols=symbols,
-            spread_bps=20.0,
-            order_size=5,
+            spread_bps=12.0,
+            order_size=8,
             target_position=50,
         )
         sim.register_agent(mm, agentId="mm-1")
@@ -891,9 +891,9 @@ def run_simulation(
             agent_id="mom-1",
             exchange=exchange,
             symbols=symbols,
-            lookback_period=5,
-            momentum_threshold=0.01,
-            order_size=10,
+            lookback_period=3,
+            momentum_threshold=0.005,
+            order_size=12,
         )
         sim.register_agent(mom, agentId="mom-1")
         for symbol in symbols:
