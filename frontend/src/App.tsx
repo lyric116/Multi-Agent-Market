@@ -123,8 +123,12 @@ interface StartConfig {
   llm_max_tool_calls: number
 }
 
-const WS_URL = `ws://${window.location.hostname}:8000/ws/sim`
-const API_BASE = `http://${window.location.hostname}:8000`
+const PAGE_HOST = window.location.hostname
+const HTTP_SCHEME = window.location.protocol === 'https:' ? 'https' : 'http'
+const WS_SCHEME = window.location.protocol === 'https:' ? 'wss' : 'ws'
+const API_BASE = import.meta.env.VITE_API_BASE ?? `${HTTP_SCHEME}://${PAGE_HOST}:8000`
+const WS_BASE_URL = import.meta.env.VITE_WS_URL ?? `${WS_SCHEME}://${PAGE_HOST}:8000/ws/sim`
+const SIM_API_TOKEN = import.meta.env.VITE_SIM_API_TOKEN ?? window.localStorage.getItem('sim_api_token') ?? ''
 const DEFAULT_LLM_STATUS: LLMStatus = {
   requested: false,
   configured: false,
@@ -168,6 +172,26 @@ const DEFAULT_CONFIG: StartConfig = {
   enable_advisor_agent: true,
   llm_allow_live_trading: false,
   llm_max_tool_calls: 5,
+}
+
+function buildAuthHeaders(includeJsonContentType = false): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (includeJsonContentType) {
+    headers['Content-Type'] = 'application/json'
+  }
+  if (SIM_API_TOKEN) {
+    headers.Authorization = `Bearer ${SIM_API_TOKEN}`
+  }
+  return headers
+}
+
+function buildWsUrl(): string {
+  if (!SIM_API_TOKEN) {
+    return WS_BASE_URL
+  }
+  const url = new URL(WS_BASE_URL)
+  url.searchParams.set('token', SIM_API_TOKEN)
+  return url.toString()
 }
 
 function App() {
@@ -232,7 +256,10 @@ function App() {
 
   const syncStatus = useCallback(async () => {
     try {
-      const response = await fetch(`${API_BASE}/api/status`, { cache: 'no-store' })
+      const response = await fetch(`${API_BASE}/api/status`, {
+        cache: 'no-store',
+        headers: buildAuthHeaders(),
+      })
       if (!response.ok) return
       const data: StatusPayload = await response.json()
       setSimActive(data.active)
@@ -263,7 +290,7 @@ function App() {
     }
 
     clearReconnectTimer()
-    const ws = new WebSocket(WS_URL)
+    const ws = new WebSocket(buildWsUrl())
     wsRef.current = ws
 
     const scheduleReconnect = () => {
@@ -372,7 +399,7 @@ function App() {
     setRuntimeStatus(DEFAULT_RUNTIME_STATUS)
     const response = await fetch(`${API_BASE}/api/start`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildAuthHeaders(true),
       body: JSON.stringify(config),
     })
     const payload = await response.json()
@@ -385,12 +412,18 @@ function App() {
   }
 
   const handlePause = async () => {
-    await fetch(`${API_BASE}/api/pause`, { method: 'POST' })
+    await fetch(`${API_BASE}/api/pause`, {
+      method: 'POST',
+      headers: buildAuthHeaders(),
+    })
     setSimPaused(true)
   }
 
   const handleResume = async () => {
-    await fetch(`${API_BASE}/api/resume`, { method: 'POST' })
+    await fetch(`${API_BASE}/api/resume`, {
+      method: 'POST',
+      headers: buildAuthHeaders(),
+    })
     setSimPaused(false)
   }
 

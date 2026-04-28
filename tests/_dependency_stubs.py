@@ -133,7 +133,18 @@ def install() -> None:
         class WebSocketDisconnect(Exception):
             pass
 
+        class Request:
+            def __init__(self, headers=None, client=None, query_params=None):
+                self.headers = headers or {}
+                self.client = client
+                self.query_params = query_params or {}
+
         class WebSocket:
+            def __init__(self):
+                self.headers = {}
+                self.query_params = {}
+                self.client = None
+
             async def accept(self):
                 return None
 
@@ -145,6 +156,9 @@ def install() -> None:
 
             async def receive_text(self):
                 return "ping"
+
+            async def close(self, code=1000, reason=""):
+                return {"code": code, "reason": reason}
 
         class FastAPI:
             def __init__(self, *args, **kwargs):
@@ -182,6 +196,7 @@ def install() -> None:
 
         fastapi.FastAPI = FastAPI
         fastapi.HTTPException = HTTPException
+        fastapi.Request = Request
         fastapi.WebSocket = WebSocket
         fastapi.WebSocketDisconnect = WebSocketDisconnect
         cors_module.CORSMiddleware = CORSMiddleware

@@ -11,6 +11,7 @@ wheels/
 
 # Generated data artifacts
 data/processed/
+outputs/
 *.duckdb
 *.lock
 
@@ -32,5 +33,7 @@ frontend/.vite/
 *.log
 
 .codex
-.idea/
-.claude/
+
+.github/
+/PLAN.md
+/PLAN2.md

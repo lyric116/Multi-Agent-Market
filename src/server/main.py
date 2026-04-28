@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Deque, Dict, List
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -116,6 +116,177 @@ def _coerce_positive_float(raw: str | None, default: float) -> float:
     except (TypeError, ValueError):
         return default
     return value if value > 0 else default
+
+
+_DEFAULT_ALLOWED_ORIGINS = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+)
+
+
+def _parse_allowed_origins(raw: str | None) -> List[str]:
+    if raw in (None, ""):
+        return list(_DEFAULT_ALLOWED_ORIGINS)
+    origins = []
+    for item in raw.split(","):
+        origin = item.strip().rstrip("/")
+        if origin:
+            origins.append(origin)
+    return origins or list(_DEFAULT_ALLOWED_ORIGINS)
+
+
+def _normalize_origin(raw: str | None) -> str | None:
+    if raw in (None, ""):
+        return None
+    return str(raw).strip().rstrip("/")
+
+
+_ALLOWED_ORIGINS = _parse_allowed_origins(os.getenv("APP_ALLOWED_ORIGINS"))
+_ALLOWED_ORIGIN_SET = set(_ALLOWED_ORIGINS)
+
+
+def _mapping_get(mapping: Any, key: str) -> str | None:
+    if mapping is None:
+        return None
+    getter = getattr(mapping, "get", None)
+    if callable(getter):
+        value = getter(key)
+        if value not in (None, ""):
+            return str(value)
+        value = getter(key.lower())
+        if value not in (None, ""):
+            return str(value)
+    items = getattr(mapping, "items", None)
+    if not callable(items):
+        return None
+    for candidate, value in items():
+        if str(candidate).lower() == key.lower() and value not in (None, ""):
+            return str(value)
+    return None
+
+
+def _extract_host(raw: str | None) -> str | None:
+    if raw in (None, ""):
+        return None
+    host = str(raw).strip()
+    if "," in host:
+        host = host.split(",", 1)[0].strip()
+    if host.startswith("[") and "]" in host:
+        return host[1 : host.index("]")].lower()
+    if host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    return host.lower()
+
+
+def _is_loopback_host(raw: str | None) -> bool:
+    return _extract_host(raw) in {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _origin_is_allowed(origin: str | None) -> bool:
+    normalized = _normalize_origin(origin)
+    if normalized is None:
+        return True
+    return "*" in _ALLOWED_ORIGIN_SET or normalized in _ALLOWED_ORIGIN_SET
+
+
+def _configured_api_token() -> str | None:
+    token = os.getenv("APP_API_TOKEN", "").strip()
+    return token or None
+
+
+def _extract_bearer_token(raw: str | None) -> str | None:
+    if raw in (None, ""):
+        return None
+    parts = str(raw).strip().split(None, 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+        return parts[1].strip()
+    return None
+
+
+def _extract_supplied_token(headers: Any, query_params: Any = None) -> str | None:
+    bearer = _extract_bearer_token(_mapping_get(headers, "authorization"))
+    if bearer:
+        return bearer
+    header_token = _mapping_get(headers, "x-sim-token")
+    if header_token:
+        return header_token
+    return _mapping_get(query_params, "token")
+
+
+def _request_client_host(request: Request) -> str | None:
+    client = getattr(request, "client", None)
+    host = getattr(client, "host", None)
+    if host not in (None, ""):
+        return str(host)
+    return _extract_host(_mapping_get(getattr(request, "headers", None), "x-forwarded-for"))
+
+
+def _websocket_client_host(ws: WebSocket) -> str | None:
+    client = getattr(ws, "client", None)
+    host = getattr(client, "host", None)
+    if host not in (None, ""):
+        return str(host)
+    return _extract_host(_mapping_get(getattr(ws, "headers", None), "x-forwarded-for"))
+
+
+def _http_auth_error(request: Request) -> tuple[int, str] | None:
+    headers = getattr(request, "headers", None)
+    origin = _mapping_get(headers, "origin")
+    if not _origin_is_allowed(origin):
+        return 403, "Origin not allowed"
+
+    if _is_loopback_host(_request_client_host(request)):
+        return None
+
+    expected = _configured_api_token()
+    if expected is None:
+        return 503, "Remote access disabled until APP_API_TOKEN is configured"
+
+    supplied = _extract_supplied_token(headers)
+    if supplied != expected:
+        return 401, "Invalid or missing API token"
+    return None
+
+
+def _authorize_http_request(request: Request) -> None:
+    error = _http_auth_error(request)
+    if error is None:
+        return
+    status_code, detail = error
+    raise HTTPException(status_code=status_code, detail=detail)
+
+
+def _websocket_auth_error(ws: WebSocket) -> tuple[int, str] | None:
+    headers = getattr(ws, "headers", None)
+    origin = _mapping_get(headers, "origin")
+    if not _origin_is_allowed(origin):
+        return 4403, "Origin not allowed"
+
+    if _is_loopback_host(_websocket_client_host(ws)):
+        return None
+
+    expected = _configured_api_token()
+    if expected is None:
+        return 4403, "Remote access disabled until APP_API_TOKEN is configured"
+
+    supplied = _extract_supplied_token(headers, getattr(ws, "query_params", None))
+    if supplied != expected:
+        return 4401, "Invalid or missing API token"
+    return None
+
+
+async def _reject_websocket(ws: WebSocket, *, code: int, reason: str) -> None:
+    try:
+        await ws.close(code=code, reason=reason)
+    except TypeError:
+        await ws.close(code=code)
+    except Exception:
+        logger.debug(
+            "Failed to close unauthorized websocket cleanly",
+            exc_info=True,
+        )
 
 
 def _collect_recent_news(news_generator: Any, symbols: List[str]) -> List[Dict[str, Any]]:
@@ -271,10 +442,10 @@ app = FastAPI(title="MultiAgent Exchange Dashboard API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type", "X-Sim-Token"],
 )
 
 
@@ -907,6 +1078,8 @@ def run_simulation(
                 tools=[],
                 hub=hub,
             )
+            # RiskAgent 在 __init__ 里注册 pre-trade risk policy，
+            # 同时作为后台观察者输出审计 trace。
             background_agents.append(risk_agent)
             trace_agents.append(risk_agent)
 
@@ -1207,8 +1380,10 @@ async def startup_event() -> None:
 
 
 @app.post("/api/start")
-async def start_simulation(req: StartRequest):
+async def start_simulation(req: StartRequest, request: Request):
     from src.agents.llm_factory import LLMConfig
+
+    _authorize_http_request(request)
 
     if state.active:
         raise HTTPException(status_code=400, detail="Simulation already running")
@@ -1269,7 +1444,8 @@ async def start_simulation(req: StartRequest):
 
 
 @app.post("/api/pause")
-async def pause_simulation():
+async def pause_simulation(request: Request):
+    _authorize_http_request(request)
     if not state.active:
         raise HTTPException(status_code=400, detail="No active simulation")
     state.paused = True
@@ -1278,7 +1454,8 @@ async def pause_simulation():
 
 
 @app.post("/api/resume")
-async def resume_simulation():
+async def resume_simulation(request: Request):
+    _authorize_http_request(request)
     if not state.active:
         raise HTTPException(status_code=400, detail="No active simulation")
     state.paused = False
@@ -1287,7 +1464,8 @@ async def resume_simulation():
 
 
 @app.get("/api/status")
-async def get_status():
+async def get_status(request: Request):
+    _authorize_http_request(request)
     with state._lock:
         return {
             "active": state.active,
@@ -1299,6 +1477,17 @@ async def get_status():
 # ---------- WebSocket ----------
 @app.websocket("/ws/sim")
 async def websocket_endpoint(ws: WebSocket):
+    auth_error = _websocket_auth_error(ws)
+    if auth_error is not None:
+        code, reason = auth_error
+        logger.warning(
+            "Rejected websocket connection: client=%s reason=%s",
+            _websocket_client_host(ws),
+            reason,
+        )
+        await _reject_websocket(ws, code=code, reason=reason)
+        return
+
     manager.set_loop(asyncio.get_running_loop())
     await manager.connect(ws)
     try:

@@ -14,9 +14,6 @@ ProviderBuilder = Callable[["LLMConfig"], Any]
 
 _PROVIDER_ALIASES = {
     "generic_openai": "openai_compatible",
-    "glm": "openai_compatible",
-    "zhipu": "openai_compatible",
-    "bigmodel": "openai_compatible",
 }
 
 _PROVIDER_DEFAULTS: Dict[str, Dict[str, str]] = {

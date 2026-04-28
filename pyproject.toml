@@ -6,19 +6,15 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "beanie>=2.0.1",
-    "black>=26.1.0",
     "blinker>=1.9.0",
     "duckdb>=1.4.4",
     "fastapi>=0.109.0",
-    "isort>=7.0.0",
-    "jupyter>=1.1.1",
     "langchain>=1.0.8",
     "langchain-community>=0.4.1",
     "langchain-openai>=0.3.0",
     "matplotlib>=3.10.7",
     "numpy>=2.3.5",
     "pandas>=2.3.3",
-    "pandas-stubs~=2.3.3",
     "plotly>=6.5.0",
     "pydantic>=2.0.0",
     "python-dotenv>=1.0.0",
@@ -26,4 +22,12 @@ dependencies = [
     "sortedcontainers>=2.4.0",
     "uvicorn[standard]>=0.27.0",
     "websockets>=12.0",
+]
+
+[dependency-groups]
+dev = [
+    "black>=26.1.0",
+    "isort>=7.0.0",
+    "jupyter>=1.1.1",
+    "pandas-stubs~=2.3.3",
 ]

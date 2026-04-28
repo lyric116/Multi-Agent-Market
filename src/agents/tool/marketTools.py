@@ -159,6 +159,11 @@ class SubmitOrderTool(BaseTool):
     ) -> Dict[str, Any]:
         """执行工具"""
         try:
+            if side not in {"buy", "sell"}:
+                raise ValueError(f"invalid side: {side}")
+            if order_type not in {"limit", "market"}:
+                raise ValueError(f"invalid order_type: {order_type}")
+
             # 转换参数
             orderType = OrderType.LIMIT if order_type == "limit" else OrderType.MARKET
             orderSide = OrderSide.BUY if side == "buy" else OrderSide.SELL

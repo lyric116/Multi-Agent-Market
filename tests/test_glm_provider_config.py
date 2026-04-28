@@ -20,11 +20,33 @@ def load_llm_factory():
 
 
 class GlmProviderConfigTests(unittest.TestCase):
-    def test_glm_alias_maps_to_openai_compatible(self) -> None:
+    def test_glm_family_keeps_provider_specific_identity(self) -> None:
         module = load_llm_factory()
-        self.assertEqual(module._normalize_provider("glm"), "openai_compatible")
-        self.assertEqual(module._normalize_provider("zhipu"), "openai_compatible")
-        self.assertEqual(module._normalize_provider("bigmodel"), "openai_compatible")
+        self.assertEqual(module._normalize_provider("glm"), "glm")
+        self.assertEqual(module._normalize_provider("zhipu"), "zhipu")
+        self.assertEqual(module._normalize_provider("bigmodel"), "bigmodel")
+
+    def test_glm_uses_provider_specific_defaults_and_api_key_env(self) -> None:
+        module = load_llm_factory()
+        original_glm_key = os.environ.get("GLM_API_KEY")
+        original_openai_key = os.environ.get("OPENAI_API_KEY")
+        try:
+            os.environ["GLM_API_KEY"] = "glm-secret"
+            os.environ["OPENAI_API_KEY"] = "openai-secret"
+            cfg = module.LLMConfig.from_env(provider="glm")
+            self.assertEqual(cfg.provider, "glm")
+            self.assertEqual(cfg.model_name, "glm-4.5-flash")
+            self.assertEqual(cfg.api_key_env, "GLM_API_KEY")
+            self.assertEqual(cfg.api_key, "glm-secret")
+        finally:
+            if original_glm_key is None:
+                os.environ.pop("GLM_API_KEY", None)
+            else:
+                os.environ["GLM_API_KEY"] = original_glm_key
+            if original_openai_key is None:
+                os.environ.pop("OPENAI_API_KEY", None)
+            else:
+                os.environ["OPENAI_API_KEY"] = original_openai_key
 
     def test_chat_completion_endpoint_is_normalized_to_base_url(self) -> None:
         module = load_llm_factory()
@@ -32,7 +54,7 @@ class GlmProviderConfigTests(unittest.TestCase):
         try:
             os.environ["LLM_BASE_URL"] = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
             cfg = module.LLMConfig.from_env(provider="glm")
-            self.assertEqual(cfg.provider, "openai_compatible")
+            self.assertEqual(cfg.provider, "glm")
             self.assertEqual(cfg.base_url, "https://open.bigmodel.cn/api/paas/v4")
         finally:
             if original is None:

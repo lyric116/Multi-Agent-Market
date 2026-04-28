@@ -74,6 +74,8 @@ multiagent-market/
 uv sync
 ```
 
+
+
 ### 2. 配置环境变量
 
 ```bash
@@ -81,12 +83,24 @@ cp .env.example .env
 # 默认使用 MiniMax：
 # MINIMAX_API_KEY=...
 #
-# 或者使用其他 OpenAI-compatible provider：
-# LLM_PROVIDER=openai
-# LLM_MODEL_NAME=gpt-4.1-mini
-# LLM_API_KEY=...
-# LLM_BASE_URL=...   # OpenAI-compatible 服务可选
+# 或者使用 OpenAI：
+LLM_PROVIDER=openai
+LLM_MODEL_NAME=gpt-4.1-mini
+LLM_API_KEY=...
+LLM_BASE_URL=...   # OpenAI-compatible 服务可选
+#
+# 或者使用 GLM / Zhipu / BigModel：
+LLM_PROVIDER=glm
+GLM_API_KEY=...
+LLM_MODEL_NAME=glm-4.5-flash
+LLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4
+
+如果需要跨机器访问 dashboard，请额外配置：
+APP_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+APP_API_TOKEN=change-me-for-remote-access
 ```
+
+
 
 ### 3. 启动后端
 
@@ -111,12 +125,7 @@ Dashboard 当前支持价格曲线、成交记录、Agent 权益、Agent trace�
 uv run python main.py
 ```
 
-可复现实验与比赛交付也提供命令行入口：
 
-```bash
-uv run python -m src.experiments.run_experiment --config configs/experiment.template.json
-uv run python -m src.experiments.prepare_competition_package --output-dir outputs/competition_package
-```
 
 ## Agent 说明
 
@@ -127,7 +136,7 @@ uv run python -m src.experiments.prepare_competition_package --output-dir output
 | RandomAgent | 规则 | 随机买卖，适合做 baseline 或扰动源 |
 | NewsAgent | ReAct + LLM | 读取新闻，推理宏观情绪 |
 | StrategyAgent | ReAct + LLM | 结合行情 + 记忆，推理下单信号 |
-| RiskAgent | 规则拦截 | 强制检查保证金、持仓限额，拒绝违规订单 |
+| RiskAgent | 规则拦截 | 通过 `exchange.set_risk_policy(...)` 挂到 pre-trade gate，强制检查保证金、持仓限额并拒绝违规订单 |
 | EvaluatorAgent | ReAct + LLM | 汇总 PnL，输出绩效评估 |
 | AdvisorAgent | 研究型建议 | 输出建议卡片、风险提示、反方观点与免责声明 |
 | MockStrategyAgent | 展示 / fallback | 在 LLM 不可用时生成启发式建议或下单行为 |

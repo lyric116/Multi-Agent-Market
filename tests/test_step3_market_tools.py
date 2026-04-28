@@ -176,6 +176,36 @@ class Step3MarketToolsTests(unittest.TestCase):
         self.assertNotIn("write_memory", tool_names)
         self.assertIn("submit_order", tool_names)
 
+    def test_invalid_side_is_rejected_defensively(self) -> None:
+        tool = SubmitOrderTool(exchange=self.exchange, agent_id="buyer")
+
+        result = tool._run(
+            symbol="AAPL",
+            side="hold",
+            quantity=1,
+            order_type="limit",
+            price=100.0,
+        )
+
+        self.assertFalse(result["success"])
+        self.assertIn("invalid side", result["error"])
+        self.assertEqual(self.exchange.get_order_book("AAPL").get_depth(), ([], []))
+
+    def test_invalid_order_type_is_rejected_defensively(self) -> None:
+        tool = SubmitOrderTool(exchange=self.exchange, agent_id="buyer")
+
+        result = tool._run(
+            symbol="AAPL",
+            side="buy",
+            quantity=1,
+            order_type="stop",
+            price=100.0,
+        )
+
+        self.assertFalse(result["success"])
+        self.assertIn("invalid order_type", result["error"])
+        self.assertEqual(self.exchange.get_order_book("AAPL").get_depth(), ([], []))
+
 
 if __name__ == "__main__":
     unittest.main()

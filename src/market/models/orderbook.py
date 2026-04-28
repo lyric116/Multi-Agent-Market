@@ -124,14 +124,13 @@ class OrderBook:
                 opponent_order = ask_queue[0]
                 trade = self._execute_trade(order, opponent_order, ask_price)
                 trades.append(trade)
+                self._invalidate_cache("ask", ask_ticks)
 
                 # 如果对手单完全成交，从订单簿移除
                 if opponent_order.is_filled:
                     ask_queue.popleft()
                     if not ask_queue:
                         del self.ask_levels[ask_ticks]
-                    # 使缓存失效
-                    self._invalidate_cache("ask", ask_ticks)
         else:
             # 卖单：与买单簿撮合
             while order.remaining_quantity > 0 and len(self.bid_levels) > 0:
@@ -155,14 +154,13 @@ class OrderBook:
                 opponent_order = bid_queue[0]
                 trade = self._execute_trade(opponent_order, order, bid_price)
                 trades.append(trade)
+                self._invalidate_cache("bid", bid_ticks)
 
                 # 如果对手单完全成交，从订单簿移除
                 if opponent_order.is_filled:
                     bid_queue.popleft()
                     if not bid_queue:
                         del self.bid_levels[bid_ticks]
-                    # 使缓存失效
-                    self._invalidate_cache("bid", bid_ticks)
 
         return trades
 

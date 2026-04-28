@@ -3,7 +3,8 @@ from __future__ import annotations
 import unittest
 
 from src import Exchange, Simulation
-from src.environment.event_hub import EventHub
+from src.environment.event_hub import EV_ORDER_ACK, EventHub
+from src.market.models.order import OrderSide, OrderType
 
 
 class DummyAgent:
@@ -36,6 +37,35 @@ class RuntimeDiagnosticsSimulationTests(unittest.TestCase):
             self.assertIn("agent_step_started", event_names)
             self.assertIn("agent_step_finished", event_names)
             self.assertIn("simulation_step_finished", event_names)
+        finally:
+            sim.close()
+
+    def test_reset_stops_old_exchange_consumer_before_replacing_exchange(self) -> None:
+        hub = EventHub()
+        sim = Simulation(
+            exchange=Exchange(initial_cash=5_000.0, hub=hub),
+            symbols=["AAPL"],
+            initial_cash=5_000.0,
+            hub=hub,
+        )
+        try:
+            sim.register_agent(DummyAgent(), agent_id="agent-1")
+            order_acks = []
+            hub.on(EV_ORDER_ACK, lambda msg: order_acks.append(msg["payload"]))
+
+            sim.reset()
+            sim.exchange.publish_order_cmd(
+                agent_id="agent-1",
+                symbol="AAPL",
+                order_type=OrderType.LIMIT,
+                side=OrderSide.BUY,
+                quantity=1,
+                price=100.0,
+                cmd_id="reset-cmd-1",
+            )
+
+            self.assertEqual(len(order_acks), 1)
+            self.assertEqual(order_acks[0]["cmd_id"], "reset-cmd-1")
         finally:
             sim.close()
 

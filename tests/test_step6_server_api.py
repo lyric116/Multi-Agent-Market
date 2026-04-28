@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import unittest
 from unittest.mock import patch
 
@@ -41,6 +42,30 @@ class DummyFuture:
 class DummyLoop:
     def is_closed(self) -> bool:
         return False
+
+
+class DummyClient:
+    def __init__(self, host: str = "127.0.0.1") -> None:
+        self.host = host
+
+
+class DummyRequest:
+    def __init__(self, host: str = "127.0.0.1", headers=None) -> None:
+        self.client = DummyClient(host)
+        self.headers = headers or {"origin": "http://localhost:5173"}
+
+
+class DummyAuthWebSocket:
+    def __init__(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        headers=None,
+        query_params=None,
+    ) -> None:
+        self.client = DummyClient(host)
+        self.headers = headers or {"origin": "http://localhost:5173"}
+        self.query_params = query_params or {}
 
 
 class ConcurrentWebSocket:
@@ -101,7 +126,7 @@ class Step6ServerApiTests(unittest.TestCase):
                 "llm_phase": "news_think",
             }
 
-        payload = asyncio.run(server_main.get_status())
+        payload = asyncio.run(server_main.get_status(DummyRequest()))
 
         self.assertTrue(payload["active"])
         self.assertEqual(payload["step"], 7)
@@ -124,7 +149,7 @@ class Step6ServerApiTests(unittest.TestCase):
         )
 
         with patch("src.server.main.threading.Thread", DummyThread):
-            response = asyncio.run(server_main.start_simulation(req))
+            response = asyncio.run(server_main.start_simulation(req, DummyRequest()))
 
         self.assertEqual(len(DummyThread.instances), 1)
         thread = DummyThread.instances[0]
@@ -305,6 +330,63 @@ class Step6ServerApiTests(unittest.TestCase):
                 total_steps=200,
             )
         )
+
+    def test_http_auth_allows_loopback_without_token(self) -> None:
+        self.assertIsNone(server_main._http_auth_error(DummyRequest()))
+
+    def test_http_auth_rejects_remote_request_without_token(self) -> None:
+        with patch.dict(os.environ, {"APP_API_TOKEN": ""}, clear=False):
+            error = server_main._http_auth_error(
+                DummyRequest(host="203.0.113.10")
+            )
+
+        self.assertEqual(
+            error,
+            (503, "Remote access disabled until APP_API_TOKEN is configured"),
+        )
+
+    def test_http_auth_accepts_remote_request_with_bearer_token(self) -> None:
+        with patch.dict(os.environ, {"APP_API_TOKEN": "secret-token"}, clear=False):
+            error = server_main._http_auth_error(
+                DummyRequest(
+                    host="203.0.113.10",
+                    headers={
+                        "origin": "http://localhost:5173",
+                        "authorization": "Bearer secret-token",
+                    },
+                )
+            )
+
+        self.assertIsNone(error)
+
+    def test_http_auth_rejects_disallowed_origin(self) -> None:
+        error = server_main._http_auth_error(
+            DummyRequest(
+                host="127.0.0.1",
+                headers={"origin": "https://evil.example"},
+            )
+        )
+
+        self.assertEqual(error, (403, "Origin not allowed"))
+
+    def test_websocket_auth_accepts_remote_query_token(self) -> None:
+        with patch.dict(os.environ, {"APP_API_TOKEN": "secret-token"}, clear=False):
+            error = server_main._websocket_auth_error(
+                DummyAuthWebSocket(
+                    host="203.0.113.10",
+                    query_params={"token": "secret-token"},
+                )
+            )
+
+        self.assertIsNone(error)
+
+    def test_websocket_auth_rejects_remote_client_without_token(self) -> None:
+        with patch.dict(os.environ, {"APP_API_TOKEN": "secret-token"}, clear=False):
+            error = server_main._websocket_auth_error(
+                DummyAuthWebSocket(host="203.0.113.10")
+            )
+
+        self.assertEqual(error, (4401, "Invalid or missing API token"))
 
 
 if __name__ == "__main__":

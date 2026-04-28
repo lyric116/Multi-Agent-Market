@@ -414,6 +414,10 @@ class Simulation:
         return self.get_all_performance()
 
     def reset(self) -> None:
+        old_exchange = self.exchange
+        old_risk_policy = getattr(old_exchange, "_risk_policy", None)
+        old_exchange.stop_order_consumer()
+
         self.exchange = Exchange(initial_cash=self.initial_cash, hub=self.hub)
         self.exchange.start_order_consumer()
 
@@ -437,6 +441,12 @@ class Simulation:
             agent.market = AgentClient(self.exchange, aid)
             if hasattr(agent, "reset"):
                 agent.reset()
+
+        if old_risk_policy is not None:
+            policy_owner = getattr(old_risk_policy, "__self__", None)
+            if policy_owner is not None and hasattr(policy_owner, "exchange"):
+                policy_owner.exchange = self.exchange
+            self.exchange.set_risk_policy(old_risk_policy)
 
         self.current_step = 0
         self.price_history.clear()
