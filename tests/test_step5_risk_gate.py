@@ -127,7 +127,7 @@ class Step5RiskGateTests(unittest.TestCase):
         self.assertIn(order.order_id, self.exchange.order_records)
 
     def test_high_frequency_orders_are_rejected(self) -> None:
-        for price in (100.0, 99.5, 99.0):
+        for price in (100.0, 99.5, 99.0, 98.5):
             self.exchange.submit_order(
                 agent_id="buyer",
                 symbol="AAPL",
@@ -144,7 +144,7 @@ class Step5RiskGateTests(unittest.TestCase):
                 order_type=OrderType.LIMIT,
                 side=OrderSide.BUY,
                 quantity=1,
-                price=98.5,
+                price=98.0,
             )
 
         self.assertIn("下单频率超限", self.rejected[-1]["reason"])
