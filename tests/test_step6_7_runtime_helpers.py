@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 
 from src.server.runtime_helpers import (
@@ -83,6 +84,57 @@ class RuntimeHelpersTests(unittest.TestCase):
         self.assertEqual(traces[0]["final_action"], "submit_order")
         self.assertEqual(traces[0]["provider"], "openai_compatible")
         self.assertEqual(traces[0]["order_id"], "order-1")
+
+    def test_extract_agent_traces_sanitizes_nested_recent_traces(self) -> None:
+        nested_trace = {
+            "tick": 3,
+            "trace_step": 3,
+            "agent_id": "advisor-older",
+            "agent_type": "AdvisorAgent",
+            "final_action": "advisor_cards_generated",
+            "final_response": "AAPL:观望(42%)",
+            "errors": [],
+            "parsed_action": None,
+            "observation": {
+                "recent_traces": [
+                    {
+                        "tick": 2,
+                        "trace_step": 2,
+                        "agent_id": "strategy-1",
+                        "agent_type": "StrategyAgent",
+                        "final_action": "submit_order",
+                        "final_response": "AAPL 买入",
+                        "errors": [],
+                        "parsed_action": {"symbol": "AAPL", "side": "buy"},
+                        "trace": {"observation": {"recent_traces": [{"agent_id": "very-old"}]}},
+                        "observation": {"recent_traces": [{"agent_id": "very-old"}]},
+                    }
+                ]
+            },
+        }
+        agent = FakeAgent(
+            "advisor-1",
+            {
+                "agent_id": "advisor-1",
+                "final_action": "advisor_cards_generated",
+                "final_response": "AAPL:观望(42%)",
+                "observation": {
+                    "recent_traces": [nested_trace],
+                    "recent_news": [{"symbol": "AAPL", "news": "x"}],
+                },
+            },
+        )
+
+        traces = extract_agent_traces([agent], current_step=4)
+
+        self.assertEqual(len(traces), 1)
+        self.assertNotIn("trace", traces[0])
+        recent_traces = traces[0]["observation"]["recent_traces"]
+        self.assertEqual(len(recent_traces), 1)
+        self.assertNotIn("trace", recent_traces[0])
+        self.assertEqual(recent_traces[0]["agent_id"], "advisor-older")
+        self.assertNotIn("recent_traces", recent_traces[0]["observation"])
+        self.assertLess(len(json.dumps(traces, ensure_ascii=False)), 4000)
 
     def test_build_llm_status_and_tick_payload(self) -> None:
         llm_status = build_llm_status(

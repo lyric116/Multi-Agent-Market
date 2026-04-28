@@ -13,10 +13,11 @@ import asyncio
 import os
 import threading
 import time
+from collections import deque
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Deque, Dict, List
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -327,6 +328,13 @@ class ConnectionManager:
         self.connections: List[ManagedConnection] = []
         self._loop: asyncio.AbstractEventLoop | None = None
         self._loop_lock = threading.Lock()
+        self._queue_lock = threading.Lock()
+        self._pending_tick: Dict[str, Any] | None = None
+        self._pending_priority: Deque[Dict[str, Any]] = deque()
+        self._drain_future: Future | None = None
+        self._send_timeout_s = _coerce_positive_float(
+            os.getenv("APP_WS_SEND_TIMEOUT_S"), 1.0
+        )
 
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         with self._loop_lock:
@@ -358,11 +366,17 @@ class ConnectionManager:
 
     async def _send_json(self, conn: ManagedConnection, msg: dict):
         async with conn.send_lock:
-            await conn.websocket.send_json(msg)
+            await asyncio.wait_for(
+                conn.websocket.send_json(msg),
+                timeout=self._send_timeout_s,
+            )
 
     async def _send_text(self, conn: ManagedConnection, text: str):
         async with conn.send_lock:
-            await conn.websocket.send_text(text)
+            await asyncio.wait_for(
+                conn.websocket.send_text(text),
+                timeout=self._send_timeout_s,
+            )
 
     async def send_json(self, ws: WebSocket, msg: dict) -> bool:
         conn = self._find_connection(ws)
@@ -413,6 +427,18 @@ class ConnectionManager:
                     exc,
                 )
 
+    async def _drain_broadcast_queue(self):
+        while True:
+            with self._queue_lock:
+                if self._pending_priority:
+                    msg = self._pending_priority.popleft()
+                elif self._pending_tick is not None:
+                    msg = self._pending_tick
+                    self._pending_tick = None
+                else:
+                    return
+            await self.broadcast(msg)
+
     def broadcast_threadsafe(self, msg: dict) -> Future | None:
         loop = self.get_loop()
         if loop is None or loop.is_closed():
@@ -422,7 +448,29 @@ class ConnectionManager:
                 msg.get("step"),
             )
             return None
-        return asyncio.run_coroutine_threadsafe(self.broadcast(msg), loop)
+
+        should_schedule = False
+        with self._queue_lock:
+            if msg.get("type") == "tick":
+                self._pending_tick = msg
+            else:
+                if msg.get("type") in {"done", "error"}:
+                    self._pending_tick = None
+                self._pending_priority.append(msg)
+
+            if self._drain_future is None or self._drain_future.done():
+                should_schedule = True
+
+        if should_schedule:
+            future = asyncio.run_coroutine_threadsafe(
+                self._drain_broadcast_queue(), loop
+            )
+            with self._queue_lock:
+                self._drain_future = future
+            return future
+
+        with self._queue_lock:
+            return self._drain_future
 
 
 manager = ConnectionManager()

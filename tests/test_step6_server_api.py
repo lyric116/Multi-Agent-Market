@@ -26,12 +26,16 @@ class DummyThread:
 
 
 class DummyFuture:
-    def __init__(self) -> None:
+    def __init__(self, *, done: bool = False) -> None:
         self.timeouts = []
+        self._done = done
 
     def result(self, timeout=None):
         self.timeouts.append(timeout)
         return None
+
+    def done(self):
+        return self._done
 
 
 class DummyLoop:
@@ -155,6 +159,38 @@ class Step6ServerApiTests(unittest.TestCase):
         coroutine, scheduled_loop = mock_run.call_args.args
         self.assertIs(scheduled_loop, loop)
         coroutine.close()
+
+    def test_connection_manager_coalesces_tick_broadcasts(self) -> None:
+        manager = server_main.ConnectionManager()
+        loop = DummyLoop()
+        manager.set_loop(loop)
+        in_flight = DummyFuture(done=False)
+
+        with patch("src.server.main.asyncio.run_coroutine_threadsafe", return_value=in_flight) as mock_run:
+            first = manager.broadcast_threadsafe({"type": "tick", "step": 8})
+            second = manager.broadcast_threadsafe({"type": "tick", "step": 9})
+
+        self.assertIs(first, in_flight)
+        self.assertIs(second, in_flight)
+        self.assertEqual(mock_run.call_count, 1)
+        mock_run.call_args.args[0].close()
+
+    def test_done_message_clears_pending_tick_and_schedules_priority_broadcast(self) -> None:
+        manager = server_main.ConnectionManager()
+        loop = DummyLoop()
+        manager.set_loop(loop)
+        stale = DummyFuture(done=False)
+        fresh = DummyFuture(done=True)
+
+        with patch("src.server.main.asyncio.run_coroutine_threadsafe", side_effect=[stale, fresh]) as mock_run:
+            manager.broadcast_threadsafe({"type": "tick", "step": 8})
+            stale._done = True
+            result = manager.broadcast_threadsafe({"type": "done", "step": 200})
+
+        self.assertIs(result, fresh)
+        self.assertEqual(mock_run.call_count, 2)
+        for call in mock_run.call_args_list:
+            call.args[0].close()
 
     def test_dispatch_websocket_message_waits_when_requested(self) -> None:
         future = DummyFuture()

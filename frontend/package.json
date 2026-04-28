@@ -9,16 +9,17 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "plotly.js": "^2.35.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-plotly.js": "^2.6.0",
-    "plotly.js": "^2.35.3"
+    "react-plotly.js": "^2.6.0"
   },
   "devDependencies": {
     "@types/react": "^18.3.1",
     "@types/react-dom": "^18.3.1",
     "@types/react-plotly.js": "^2.6.3",
     "@vitejs/plugin-react": "^4.3.1",
+    "playwright": "^1.59.1",
     "typescript": "^5.5.3",
     "vite": "^5.4.2"
   }

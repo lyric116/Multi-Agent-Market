@@ -26,6 +26,7 @@ from src.environment.event_hub import (
     EV_TRADE,
     EventHub,
 )
+from src.server.runtime_helpers import extract_agent_traces
 
 from .config import AgentSpec, ExperimentConfig
 from .metrics import build_experiment_metrics
@@ -474,28 +475,7 @@ class ExperimentRunner:
             post_advisor_agents.append(evaluator_agent)
 
     def _extract_agent_traces(self, agents: List[Any], current_step: int) -> List[Dict[str, Any]]:
-        traces: List[Dict[str, Any]] = []
-        for agent in agents:
-            trace_getter = getattr(agent, "get_last_trace", None)
-            if not callable(trace_getter):
-                continue
-            trace = trace_getter() or {}
-            if not trace:
-                continue
-            traces.append(
-                {
-                    "tick": current_step,
-                    "trace_step": trace.get("step"),
-                    "agent_id": trace.get("agent_id") or getattr(agent, "agent_id", ""),
-                    "agent_type": agent.__class__.__name__,
-                    "final_action": trace.get("final_action"),
-                    "final_response": trace.get("final_response"),
-                    "errors": trace.get("errors", []),
-                    "parsed_action": trace.get("parsed_action"),
-                    "observation": trace.get("observation", {}),
-                }
-            )
-        return traces
+        return extract_agent_traces(agents, current_step=current_step)
 
     def _extract_advisor_cards(self, agents: List[Any]) -> List[Dict[str, Any]]:
         cards: List[Dict[str, Any]] = []

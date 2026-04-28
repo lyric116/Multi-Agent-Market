@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Sequence
 
 _MISSING = object()
 
@@ -246,6 +246,61 @@ def filter_live_trading_tools(
     return [tool for tool in tools if getattr(tool, "name", "") != "submit_order"]
 
 
+def _clone_runtime_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): _clone_runtime_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clone_runtime_value(item) for item in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+def _compact_trace_for_context(trace: Mapping[str, Any]) -> Dict[str, Any]:
+    observation = trace.get("observation") or {}
+    symbol = None
+    if isinstance(observation, Mapping):
+        raw_symbol = observation.get("symbol")
+        if raw_symbol is not None:
+            symbol = str(raw_symbol)
+
+    compact_observation: Dict[str, Any] = {}
+    if symbol:
+        compact_observation["symbol"] = symbol
+
+    return {
+        "tick": trace.get("tick"),
+        "trace_step": trace.get("trace_step") or trace.get("step"),
+        "agent_id": trace.get("agent_id"),
+        "agent_type": trace.get("agent_type"),
+        "provider": trace.get("provider"),
+        "model_name": trace.get("model_name"),
+        "final_action": trace.get("final_action"),
+        "final_response": trace.get("final_response"),
+        "errors": list(trace.get("errors") or []),
+        "parsed_action": _clone_runtime_value(trace.get("parsed_action")),
+        "observation": compact_observation,
+    }
+
+
+def _sanitize_trace_observation(observation: Any) -> Dict[str, Any]:
+    if not isinstance(observation, Mapping):
+        return {}
+
+    sanitized: Dict[str, Any] = {}
+    for key, value in observation.items():
+        if key == "recent_traces":
+            recent_traces = list(value or []) if isinstance(value, Sequence) else []
+            sanitized[key] = [
+                _compact_trace_for_context(trace)
+                for trace in recent_traces[-12:]
+                if isinstance(trace, Mapping)
+            ]
+            continue
+        sanitized[str(key)] = _clone_runtime_value(value)
+    return sanitized
+
+
 def extract_agent_traces(agents: Iterable[Any], current_step: int) -> List[Dict[str, Any]]:
     traces: List[Dict[str, Any]] = []
     for agent in agents:
@@ -269,11 +324,12 @@ def extract_agent_traces(agents: Iterable[Any], current_step: int) -> List[Dict[
                 "errors": trace.get("errors", []),
                 "tool_calls": trace.get("tool_calls", []),
                 "tool_results": trace.get("tool_results", []),
-                "observation": trace.get("observation", {}),
+                "observation": _sanitize_trace_observation(
+                    trace.get("observation", {})
+                ),
                 "parsed_action": trace.get("parsed_action"),
                 "order_id": trace.get("order_id"),
                 "num_trades": trace.get("num_trades"),
-                "trace": trace,
             }
         )
     return traces
