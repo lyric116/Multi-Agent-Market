@@ -423,7 +423,7 @@ function App() {
           </div>
           <div className="config-grid">
             <label className="config-field">
-              <span>Steps</span>
+              <span>运行步数</span>
               <input
                 type="number"
                 min={1}
@@ -432,7 +432,7 @@ function App() {
               />
             </label>
             <label className="config-field">
-              <span>Initial Cash</span>
+              <span>初始资金</span>
               <input
                 type="number"
                 min={1000}
@@ -442,7 +442,7 @@ function App() {
               />
             </label>
             <label className="config-field">
-              <span>Max Tool Calls</span>
+              <span>最大工具调用</span>
               <input
                 type="number"
                 min={1}
@@ -452,7 +452,7 @@ function App() {
               />
             </label>
             <div className="config-symbols">
-              <span>Symbols</span>
+              <span>交易标的</span>
               <div className="symbol-chip-row">
                 {config.symbols.map((symbol) => (
                   <span key={symbol} className="symbol-chip">{symbol}</span>
@@ -467,7 +467,7 @@ function App() {
                 checked={config.enable_llm_agents}
                 onChange={(event) => updateConfig('enable_llm_agents', event.target.checked)}
               />
-              <span>启用 StrategyAgent</span>
+              <span>启用策略智能体</span>
             </label>
             <label className="config-toggle">
               <input
@@ -475,7 +475,7 @@ function App() {
                 checked={config.enable_news_agent}
                 onChange={(event) => updateConfig('enable_news_agent', event.target.checked)}
               />
-              <span>启用 NewsAgent</span>
+              <span>启用新闻智能体</span>
             </label>
             <label className="config-toggle">
               <input
@@ -483,7 +483,7 @@ function App() {
                 checked={config.enable_evaluator_agent}
                 onChange={(event) => updateConfig('enable_evaluator_agent', event.target.checked)}
               />
-              <span>启用 EvaluatorAgent</span>
+              <span>启用评估智能体</span>
             </label>
             <label className="config-toggle">
               <input
@@ -491,7 +491,7 @@ function App() {
                 checked={config.enable_risk_agent}
                 onChange={(event) => updateConfig('enable_risk_agent', event.target.checked)}
               />
-              <span>启用 RiskAgent</span>
+              <span>启用风控智能体</span>
             </label>
             <label className="config-toggle">
               <input
@@ -499,7 +499,7 @@ function App() {
                 checked={config.enable_advisor_agent}
                 onChange={(event) => updateConfig('enable_advisor_agent', event.target.checked)}
               />
-              <span>启用 AdvisorAgent</span>
+              <span>启用投研智能体</span>
             </label>
             <label className="config-toggle">
               <input
@@ -542,14 +542,14 @@ function App() {
 
         <div className="panel pnl-panel">
           <div className="panel-header">
-            <span className="panel-title">Agent 权益</span>
+            <span className="panel-title">智能体权益</span>
           </div>
           <AgentPnLPanel values={agentValues} />
         </div>
 
         <div className="panel trace-panel">
           <div className="panel-header">
-            <span className="panel-title">Agent Trace</span>
+            <span className="panel-title">智能体决策</span>
             <span className="panel-badge">{agentTraces.length}</span>
           </div>
           <AgentTracePanel

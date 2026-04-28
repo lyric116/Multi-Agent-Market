@@ -22,14 +22,14 @@ const LAYOUT = {
   font: { color: '#e0e0ff', family: 'JetBrains Mono, monospace', size: 11 },
   margin: { t: 10, r: 10, b: 40, l: 60 },
   xaxis: {
-    title: { text: 'Step', font: { color: '#7070a0' } },
+    title: { text: '步数', font: { color: '#7070a0' } },
     gridcolor: '#1a1a2a',
     linecolor: '#00f0ff',
     tickcolor: '#00f0ff',
     zerolinecolor: '#2a2a4a',
   },
   yaxis: {
-    title: { text: 'Price ($)', font: { color: '#7070a0' } },
+    title: { text: '价格 ($)', font: { color: '#7070a0' } },
     gridcolor: '#1a1a2a',
     linecolor: '#00f0ff',
     tickcolor: '#00f0ff',
@@ -77,7 +77,7 @@ export default function PriceChart({ data }: Props) {
     mode: 'lines' as const,
     name: sym,
     line: { color: SYMBOL_COLORS[sym] || '#ffffff', width: 2 },
-    hovertemplate: `<b>${sym}</b><br>Step %{x}<br>$%{y:.4f}<extra></extra>`,
+    hovertemplate: `<b>${sym}</b><br>第 %{x} 步<br>$%{y:.4f}<extra></extra>`,
   }))
 
   return (
