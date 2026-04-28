@@ -12,6 +12,8 @@ wheels/
 # Generated data artifacts
 data/processed/
 outputs/
+configs/
+src/experiments/
 *.duckdb
 *.lock
 
@@ -37,3 +39,6 @@ frontend/.vite/
 .github/
 /PLAN.md
 /PLAN2.md
+
+# Experiment-related tests
+tests/
