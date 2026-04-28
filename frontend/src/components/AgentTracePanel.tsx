@@ -22,15 +22,6 @@ function traceKey(trace: AgentTrace) {
   return `${trace.agent_id}:${trace.trace_step ?? trace.tick}:${trace.final_action ?? 'none'}`
 }
 
-function formatData(value: unknown) {
-  if (value == null) return 'n/a'
-  try {
-    return JSON.stringify(value, null, 2)
-  } catch {
-    return String(value)
-  }
-}
-
 function advisorTone(action: string) {
   if (action === '买入' || action === '加仓') return 'bullish'
   if (action === '卖出' || action === '减仓') return 'defensive'
@@ -46,6 +37,10 @@ function formatAdvicePerformance(card: AdvisorCard, latestPrice: number | null |
   const changePct = ((latestPrice - card.current_price) / card.current_price) * 100
   const sign = changePct > 0 ? '+' : ''
   return `${sign}${changePct.toFixed(2)}%`
+}
+
+function formatPositionPct(value: number) {
+  return `${(value * 100).toFixed(0)}%`
 }
 
 export default function AgentTracePanel({ traces, llmStatus, agentValues, advisorCards, advisorHistory }: Props) {
@@ -275,7 +270,6 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
       <div className="advisor-placeholder">
         <div className="advisor-shell-header">
           <span className="trace-subtitle">Advisor Cards</span>
-          <span>Current {advisorCards.length} / History {advisorHistoryItems.length}</span>
         </div>
         {advisorHistoryItems.length === 0 && <span>当前没有模拟投研建议。</span>}
         {advisorHistoryItems.length > 0 && (
@@ -295,7 +289,7 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
                       <span>{card.action}</span>
                     </span>
                     <span className="advisor-history-bottom">
-                      Step {card.updated_step} · {card.confidence}% · 后验 {formatAdvicePerformance(card, latestAdvisorPriceBySymbol.get(card.symbol))}
+                      {card.time_horizon} · 置信度 {card.confidence}% · 当前表现 {formatAdvicePerformance(card, latestAdvisorPriceBySymbol.get(card.symbol))}
                     </span>
                   </button>
                 ))}
@@ -310,7 +304,7 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
                     <div className="advisor-card-header">
                       <div>
                         <strong>{selectedAdvisor.symbol}</strong>
-                        <span>{selectedAdvisor.time_horizon} · Step {selectedAdvisor.updated_step}</span>
+                        <span>{selectedAdvisor.time_horizon}</span>
                       </div>
                       <div className="advisor-card-header-right">
                         <span className="advisor-badge">{selectedAdvisor.action}</span>
@@ -318,47 +312,36 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
                       </div>
                     </div>
                     <div className="advisor-card-grid">
-                      <span>建议现价 {selectedAdvisor.current_price ?? 'n/a'}</span>
-                      <span>建议仓位 {(selectedAdvisor.recommended_position_pct * 100).toFixed(0)}%</span>
-                      <span>止损 {selectedAdvisor.stop_loss ?? 'n/a'}</span>
-                      <span>止盈 {selectedAdvisor.take_profit ?? 'n/a'}</span>
+                      <span><strong>参考价格</strong>{selectedAdvisor.current_price ?? 'n/a'}</span>
+                      <span><strong>建议仓位</strong>{formatPositionPct(selectedAdvisor.recommended_position_pct)}</span>
+                      <span><strong>止损位</strong>{selectedAdvisor.stop_loss ?? 'n/a'}</span>
+                      <span><strong>止盈位</strong>{selectedAdvisor.take_profit ?? 'n/a'}</span>
                     </div>
                     <div className="advisor-performance-strip">
-                      <span>当前对比 {formatAdvicePerformance(selectedAdvisor, latestAdvisorPriceBySymbol.get(selectedAdvisor.symbol))}</span>
-                      <span>状态 {selectedAdvisor.status}</span>
+                      <span>当前表现 {formatAdvicePerformance(selectedAdvisor, latestAdvisorPriceBySymbol.get(selectedAdvisor.symbol))}</span>
+                      <span>第 {selectedAdvisor.updated_step} 步生成</span>
                     </div>
-                    <p><strong>理由：</strong>{selectedAdvisor.reason}</p>
-                    <p><strong>风险：</strong>{selectedAdvisor.risk}</p>
-                    <p><strong>反方观点：</strong>{selectedAdvisor.counter_view}</p>
-                    <p><strong>触发条件：</strong>{selectedAdvisor.trigger}</p>
-                    <p className="advisor-data-summary">{selectedAdvisor.data_summary}</p>
+                    <div className="advisor-note-stack">
+                      <div className="advisor-note-card">
+                        <span className="trace-label">核心理由</span>
+                        <p>{selectedAdvisor.reason}</p>
+                      </div>
+                      <div className="advisor-note-grid">
+                        <div className="advisor-note-card">
+                          <span className="trace-label">主要风险</span>
+                          <p>{selectedAdvisor.risk}</p>
+                        </div>
+                        <div className="advisor-note-card">
+                          <span className="trace-label">反方观点</span>
+                          <p>{selectedAdvisor.counter_view}</p>
+                        </div>
+                        <div className="advisor-note-card advisor-note-card-wide">
+                          <span className="trace-label">触发条件</span>
+                          <p>{selectedAdvisor.trigger}</p>
+                        </div>
+                      </div>
+                    </div>
                   </div>
-
-                  {selectedAdvisor.indicators && (
-                    <div className="advisor-indicator-grid">
-                      <div className="trace-section">
-                        <h3>Market Indicators</h3>
-                        <pre>{formatData((selectedAdvisor.indicators as Record<string, unknown>).market)}</pre>
-                      </div>
-                      <div className="trace-section">
-                        <h3>Technical Indicators</h3>
-                        <pre>{formatData((selectedAdvisor.indicators as Record<string, unknown>).technical)}</pre>
-                      </div>
-                      <div className="trace-section">
-                        <h3>Behavior Indicators</h3>
-                        <pre>{formatData((selectedAdvisor.indicators as Record<string, unknown>).agent_behavior)}</pre>
-                      </div>
-                      <div className="trace-section">
-                        <h3>Risk / News</h3>
-                        <pre>{formatData({
-                          risk: (selectedAdvisor.indicators as Record<string, unknown>).risk,
-                          news: (selectedAdvisor.indicators as Record<string, unknown>).news,
-                        })}</pre>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="advisor-disclaimer-bar">{selectedAdvisor.disclaimer}</div>
                 </>
               )}
             </div>
