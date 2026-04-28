@@ -129,6 +129,8 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
     selectedAgentTraces[0] ??
     null
   const selectedSummary = agentSummaries.find((summary) => summary.agentId === selectedAgentId) ?? null
+  const selectedRejectCount =
+    (selectedSummary?.counts.risk_reject ?? 0) + (selectedSummary?.counts.decision_error ?? 0)
   const selectedAdvisor =
     advisorHistoryItems.find((card) => advisorKey(card) === selectedAdvisorKey) ??
     advisorHistoryItems[0] ??
@@ -177,85 +179,96 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
           ))}
         </div>
 
-        <div className="trace-timeline">
-          <div className="trace-subtitle">Timeline</div>
-          {selectedSummary && (
-            <div className="trace-summary trace-summary-secondary">
-              <div>
-                <span className="trace-label">Submit</span>
-                <strong>{selectedSummary.counts.submit_order ?? 0}</strong>
-              </div>
-              <div>
-                <span className="trace-label">Hold</span>
-                <strong>{selectedSummary.counts.hold ?? 0}</strong>
-              </div>
-              <div>
-                <span className="trace-label">Errors</span>
-                <strong>{selectedSummary.counts.decision_error ?? 0}</strong>
+        <div className="trace-main">
+          <div className="trace-decision-grid">
+            <div className="trace-timeline">
+              <div className="trace-subtitle">Timeline</div>
+              <div className="timeline-list">
+                {selectedAgentTraces.length === 0 && <div className="trace-empty compact">选择 Agent 后查看最近决策。</div>}
+                {selectedAgentTraces.map((trace) => (
+                  <button
+                    key={traceKey(trace)}
+                    className={`timeline-item ${traceKey(trace) === selectedTraceKey ? 'active' : ''}`}
+                    onClick={() => setSelectedTraceKey(traceKey(trace))}
+                    type="button"
+                  >
+                    <span className="timeline-item-top">
+                      <strong>Tick {trace.tick}</strong>
+                      <span>{trace.final_action ?? 'n/a'}</span>
+                    </span>
+                    <span className="timeline-item-bottom">
+                      {trace.final_response || '无返回'}
+                    </span>
+                  </button>
+                ))}
               </div>
             </div>
-          )}
-          <div className="timeline-list">
-            {selectedAgentTraces.length === 0 && <div className="trace-empty compact">选择 Agent 后查看最近决策。</div>}
-            {selectedAgentTraces.map((trace) => (
-              <button
-                key={traceKey(trace)}
-                className={`timeline-item ${traceKey(trace) === selectedTraceKey ? 'active' : ''}`}
-                onClick={() => setSelectedTraceKey(traceKey(trace))}
-                type="button"
-              >
-                <span className="timeline-item-top">
-                  <strong>Tick {trace.tick}</strong>
-                  <span>{trace.final_action ?? 'n/a'}</span>
-                </span>
-                <span className="timeline-item-bottom">
-                  {trace.final_response || '无返回'}
-                </span>
-              </button>
-            ))}
+
+            <div className="trace-detail">
+              {!selectedTrace && <div className="trace-empty">尚无可展示的 trace。</div>}
+              {selectedTrace && (
+                <>
+                  <div className="trace-summary">
+                    <div>
+                      <span className="trace-label">Agent</span>
+                      <strong>{selectedTrace.agent_id}</strong>
+                    </div>
+                    <div>
+                      <span className="trace-label">Type</span>
+                      <strong>{selectedTrace.agent_type}</strong>
+                    </div>
+                    <div>
+                      <span className="trace-label">Action</span>
+                      <strong>{selectedTrace.final_action ?? 'n/a'}</strong>
+                    </div>
+                    <div>
+                      <span className="trace-label">Trace Step</span>
+                      <strong>{selectedTrace.trace_step ?? selectedTrace.tick}</strong>
+                    </div>
+                  </div>
+
+                  {selectedSummary && (
+                    <div className="trace-summary trace-summary-secondary trace-summary-secondary-wide">
+                      <div>
+                        <span className="trace-label">Current Value</span>
+                        <strong>{selectedSummary.value?.toFixed(2) ?? 'n/a'}</strong>
+                      </div>
+                      <div>
+                        <span className="trace-label">Submit</span>
+                        <strong>{selectedSummary.counts.submit_order ?? 0}</strong>
+                      </div>
+                      <div>
+                        <span className="trace-label">Hold</span>
+                        <strong>{selectedSummary.counts.hold ?? 0}</strong>
+                      </div>
+                      <div>
+                        <span className="trace-label">Rejected</span>
+                        <strong>{selectedRejectCount}</strong>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="trace-section trace-result-card">
+                    <h3>Current Decision</h3>
+                    <pre>{selectedTrace.final_response || 'n/a'}</pre>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="trace-subtitle">Risk Audit</div>
-          <div className="risk-list">
-            {riskTraces.length === 0 && <div className="trace-empty compact">当前没有风控审计事件。</div>}
-            {riskTraces.map((trace) => (
-              <div key={traceKey(trace)} className={`risk-item ${trace.final_action === 'risk_reject' ? 'reject' : 'pass'}`}>
-                <strong>{trace.final_action}</strong>
-                <span>{trace.final_response}</span>
-              </div>
-            ))}
+          <div className="trace-audit">
+            <div className="trace-subtitle">Risk Audit</div>
+            <div className="risk-list">
+              {riskTraces.length === 0 && <div className="trace-empty compact">当前没有风控审计事件。</div>}
+              {riskTraces.map((trace) => (
+                <div key={traceKey(trace)} className={`risk-item ${trace.final_action === 'risk_reject' ? 'reject' : 'pass'}`}>
+                  <strong>{trace.final_action}</strong>
+                  <span>{trace.final_response}</span>
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
-
-        <div className="trace-detail">
-          {!selectedTrace && <div className="trace-empty">尚无可展示的 trace。</div>}
-          {selectedTrace && (
-            <>
-              <div className="trace-summary">
-                <div>
-                  <span className="trace-label">Agent</span>
-                  <strong>{selectedTrace.agent_id}</strong>
-                </div>
-                <div>
-                  <span className="trace-label">Type</span>
-                  <strong>{selectedTrace.agent_type}</strong>
-                </div>
-                <div>
-                  <span className="trace-label">Action</span>
-                  <strong>{selectedTrace.final_action ?? 'n/a'}</strong>
-                </div>
-                <div>
-                  <span className="trace-label">Trace Step</span>
-                  <strong>{selectedTrace.trace_step ?? selectedTrace.tick}</strong>
-                </div>
-              </div>
-
-              <div className="trace-section">
-                <h3>Result</h3>
-                <pre>{selectedTrace.final_response || 'n/a'}</pre>
-              </div>
-            </>
-          )}
         </div>
       </div>
 

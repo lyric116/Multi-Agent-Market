@@ -1,7 +1,6 @@
 .trace-shell {
   display: flex;
   flex-direction: column;
-  min-height: 620px;
 }
 
 .trace-meta-bar {
@@ -38,19 +37,36 @@
 
 .trace-topology {
   display: grid;
-  grid-template-columns: 260px 320px minmax(0, 1fr);
-  min-height: 520px;
+  grid-template-columns: 280px minmax(0, 1fr);
+  align-items: start;
 }
 
 .agent-roster,
-.trace-timeline,
-.trace-detail {
+.trace-main {
   padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
-.agent-roster,
-.trace-timeline {
+.agent-roster {
   border-right: 1px solid #1a1a3a;
+}
+
+.trace-decision-grid {
+  display: grid;
+  grid-template-columns: minmax(300px, 0.85fr) minmax(0, 1.15fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.trace-timeline,
+.trace-detail,
+.trace-audit {
+  background: rgba(10, 10, 18, 0.56);
+  border: 1px solid #1a1a3a;
+  border-radius: 8px;
+  padding: 16px;
 }
 
 .trace-subtitle {
@@ -130,6 +146,10 @@
   margin-bottom: 14px;
 }
 
+.trace-summary-secondary-wide {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .trace-summary > div {
   background: #0d0d18;
   border: 1px solid #1a1a3a;
@@ -147,7 +167,9 @@
 }
 
 .timeline-list {
-  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .timeline-item-bottom {
@@ -159,9 +181,9 @@
 }
 
 .risk-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
 }
 
 .risk-item {
@@ -189,6 +211,10 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.trace-result-card pre {
+  min-height: 120px;
 }
 
 .trace-section {
@@ -418,14 +444,19 @@
     grid-template-columns: 1fr;
   }
 
-  .agent-roster,
-  .trace-timeline {
+  .agent-roster {
     border-right: 0;
     border-bottom: 1px solid #1a1a3a;
   }
 
+  .trace-decision-grid {
+    grid-template-columns: 1fr;
+  }
+
   .trace-summary,
-  .trace-summary-secondary {
+  .trace-summary,
+  .trace-summary-secondary,
+  .trace-summary-secondary-wide {
     grid-template-columns: 1fr 1fr;
   }
 
@@ -435,5 +466,22 @@
 
   .advisor-indicator-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .trace-summary,
+  .trace-summary-secondary,
+  .trace-summary-secondary-wide,
+  .agent-card-grid,
+  .advisor-card-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .advisor-performance-strip,
+  .advisor-history-top,
+  .advisor-history-bottom {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
