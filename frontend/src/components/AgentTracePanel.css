@@ -36,11 +36,6 @@
   color: var(--color-text-dim);
 }
 
-.trace-runtime-note {
-  color: var(--color-down);
-  font-size: 11px;
-}
-
 .trace-topology {
   display: grid;
   grid-template-columns: 260px 320px minmax(0, 1fr);
@@ -220,10 +215,6 @@
   word-break: break-word;
   font-size: 11px;
   line-height: 1.55;
-}
-
-.trace-errors h3 {
-  color: var(--color-down);
 }
 
 .advisor-placeholder {

@@ -106,8 +106,7 @@ body {
 }
 
 .config-field span,
-.config-symbols span,
-.llm-meta span {
+.config-symbols span {
   font-size: 10px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -185,17 +184,6 @@ body {
 
 .llm-state.idle {
   color: var(--color-text-dim);
-}
-
-.llm-meta {
-  display: flex;
-  gap: 20px;
-  flex-wrap: wrap;
-  padding: 0 16px 16px;
-}
-
-.llm-reason {
-  color: var(--color-down) !important;
 }
 
 /* ---------- News Ticker ---------- */

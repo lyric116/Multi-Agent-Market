@@ -510,12 +510,6 @@ function App() {
               <span>允许真实下单</span>
             </label>
           </div>
-          <div className="llm-meta">
-            <span>Provider: {llmStatus.provider || 'n/a'}</span>
-            <span>Model: {llmStatus.model_name || 'n/a'}</span>
-            <span>Configured: {llmStatus.configured ? 'yes' : 'no'}</span>
-            {llmStatus.reason && <span className="llm-reason">状态: {llmStatus.reason}</span>}
-          </div>
         </div>
       </section>
 

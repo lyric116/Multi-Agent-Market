@@ -14,7 +14,6 @@ interface AgentSummary {
   agentId: string
   agentType: string
   latestTrace: AgentTrace
-  traceCount: number
   counts: Record<string, number>
   value?: number
 }
@@ -59,13 +58,11 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
           agentId: trace.agent_id,
           agentType: trace.agent_type,
           latestTrace: trace,
-          traceCount: 1,
           counts: { [trace.final_action ?? 'unknown']: 1 },
           value: agentValues[trace.agent_id],
         })
         continue
       }
-      existing.traceCount += 1
       existing.latestTrace = trace
       existing.counts[trace.final_action ?? 'unknown'] = (existing.counts[trace.final_action ?? 'unknown'] ?? 0) + 1
       existing.value = agentValues[trace.agent_id]
@@ -153,7 +150,6 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
         <span className={`trace-llm-pill ${llmStatus.enabled ? 'enabled' : llmStatus.requested ? 'pending' : 'disabled'}`}>
           {llmStatus.enabled ? 'LLM 在线' : llmStatus.requested ? 'LLM 请求中' : '规则模式'}
         </span>
-        {llmStatus.reason && <span className="trace-runtime-note">{llmStatus.reason}</span>}
       </div>
 
       <div className="trace-topology">
@@ -173,9 +169,9 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
               </div>
               <div className="agent-card-grid">
                 <span>Latest: {summary.latestTrace.final_action ?? 'n/a'}</span>
-                <span>Traces: {summary.traceCount}</span>
+                <span>Step: {summary.latestTrace.tick}</span>
                 <span>Value: {summary.value?.toFixed(2) ?? 'n/a'}</span>
-                <span>Errors: {summary.latestTrace.errors.length}</span>
+                <span>Type: {summary.agentType}</span>
               </div>
             </button>
           ))}
@@ -255,59 +251,9 @@ export default function AgentTracePanel({ traces, llmStatus, agentValues, adviso
               </div>
 
               <div className="trace-section">
-                <h3>Observation</h3>
-                <pre>{formatData(selectedTrace.observation)}</pre>
-              </div>
-
-              <div className="trace-section">
-                <h3>Thought</h3>
-                <pre>{selectedTrace.initial_thought || 'n/a'}</pre>
-              </div>
-
-              <div className="trace-section">
-                <h3>Tool Calls</h3>
-                <pre>{formatData(selectedTrace.tool_calls)}</pre>
-              </div>
-
-              <div className="trace-section">
-                <h3>Tool Results</h3>
-                <pre>{formatData(selectedTrace.tool_results)}</pre>
-              </div>
-
-              <div className="trace-section">
                 <h3>Result</h3>
                 <pre>{selectedTrace.final_response || 'n/a'}</pre>
               </div>
-
-              {(selectedTrace.parsed_action || selectedTrace.order_id || selectedTrace.num_trades) && (
-                <div className="trace-summary trace-summary-secondary">
-                  {selectedTrace.parsed_action && (
-                    <div>
-                      <span className="trace-label">Parsed Action</span>
-                      <strong>{formatData(selectedTrace.parsed_action)}</strong>
-                    </div>
-                  )}
-                  {selectedTrace.order_id && (
-                    <div>
-                      <span className="trace-label">Order ID</span>
-                      <strong>{selectedTrace.order_id}</strong>
-                    </div>
-                  )}
-                  {selectedTrace.num_trades != null && (
-                    <div>
-                      <span className="trace-label">Trades</span>
-                      <strong>{selectedTrace.num_trades}</strong>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {selectedTrace.errors.length > 0 && (
-                <div className="trace-section trace-errors">
-                  <h3>Errors</h3>
-                  <pre>{formatData(selectedTrace.errors)}</pre>
-                </div>
-              )}
             </>
           )}
         </div>
