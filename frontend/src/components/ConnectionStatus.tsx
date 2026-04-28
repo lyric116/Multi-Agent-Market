@@ -9,10 +9,10 @@ interface Props {
 
 function buildRuntimeLabel(runtimeStatus: RuntimeStatus): string | null {
   if (runtimeStatus.stage === 'llm' && runtimeStatus.agent_id && runtimeStatus.llm_phase) {
-    return `${runtimeStatus.agent_id} · ${runtimeStatus.llm_phase} · ${Math.round(runtimeStatus.phase_elapsed_s)}s`
+    return `${runtimeStatus.agent_id} · ${runtimeStatus.llm_phase}`
   }
   if (runtimeStatus.stage === 'agent' && runtimeStatus.agent_id) {
-    return `${runtimeStatus.agent_id} · ${Math.round(runtimeStatus.phase_elapsed_s)}s`
+    return runtimeStatus.agent_id
   }
   if (runtimeStatus.stage === 'paused') {
     return `paused · step ${runtimeStatus.completed_step}`
