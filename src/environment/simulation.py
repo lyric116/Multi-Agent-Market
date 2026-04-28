@@ -105,7 +105,11 @@ class Simulation:
         if agent_id in self.agent_id_map:
             raise ValueError(f"Agent {agent_id} already registered")
 
-        self.exchange.register_agent(agent_id, self.initial_cash)
+        self.exchange.register_agent(
+            agent_id,
+            self.initial_cash,
+            agent_type=agent.__class__.__name__,
+        )
         self.agents.append(agent)
         self.agent_id_map[agent_id] = agent
 
@@ -420,7 +424,11 @@ class Simulation:
         self.agent_id_map.clear()
 
         for aid, agent in old.items():
-            self.exchange.register_agent(aid, self.initial_cash)
+            self.exchange.register_agent(
+                aid,
+                self.initial_cash,
+                agent_type=agent.__class__.__name__,
+            )
             self.agent_id_map[aid] = agent
             setattr(agent, "agent_id", aid)
             setattr(agent, "agentId", aid)

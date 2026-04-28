@@ -607,8 +607,15 @@ class RiskAgent:
     MAX_ORDER_QUANTITY = 100
     MAX_ORDER_VALUE = 50000.0
     MAX_PRICE_DEVIATION_RATIO = 0.2
-    MAX_ORDERS_PER_WINDOW = 4
-    ORDER_FREQ_WINDOW = 5
+    DEFAULT_MAX_ORDERS_PER_WINDOW = 5
+    DEFAULT_ORDER_FREQ_WINDOW = 5
+    ORDER_FREQUENCY_PROFILES = {
+        "MarketMakerAgent": {"max_orders": 12, "window_ticks": 5},
+        "MomentumAgent": {"max_orders": 6, "window_ticks": 5},
+        "StrategyAgent": {"max_orders": 5, "window_ticks": 5},
+        "MockStrategyAgent": {"max_orders": 6, "window_ticks": 5},
+        "RandomAgent": {"max_orders": 5, "window_ticks": 5},
+    }
 
     def __init__(
         self,
@@ -686,6 +693,19 @@ class RiskAgent:
 
     def get_last_trace(self) -> Dict[str, Any]:
         return dict(self._last_trace)
+
+    def resolve_order_frequency_limit(self, agent_id: str) -> Dict[str, Any]:
+        agent_type = self.exchange.get_agent_type(agent_id) or "unknown"
+        profile = self.ORDER_FREQUENCY_PROFILES.get(agent_type, {})
+        return {
+            "agent_type": agent_type,
+            "max_orders": int(
+                profile.get("max_orders", self.DEFAULT_MAX_ORDERS_PER_WINDOW)
+            ),
+            "window_ticks": int(
+                profile.get("window_ticks", self.DEFAULT_ORDER_FREQ_WINDOW)
+            ),
+        }
 
     def evaluate_order_intent(
         self, order: Any, payload: Dict[str, Any]
@@ -788,15 +808,18 @@ class RiskAgent:
         # 规则7：下单频率限制
         current_tick = int(self.exchange.current_time)
         recent_ticks = self._recent_order_ticks[agent_id]
-        while recent_ticks and current_tick - recent_ticks[0] > self.ORDER_FREQ_WINDOW:
+        frequency_limit = self.resolve_order_frequency_limit(agent_id)
+        max_orders = int(frequency_limit["max_orders"])
+        window_ticks = int(frequency_limit["window_ticks"])
+        while recent_ticks and current_tick - recent_ticks[0] > window_ticks:
             recent_ticks.popleft()
-        if len(recent_ticks) >= self.MAX_ORDERS_PER_WINDOW:
+        if len(recent_ticks) >= max_orders:
             return self._reject(
                 order_id,
                 agent_id,
                 (
                     f"下单频率超限: {len(recent_ticks)} >= "
-                    f"{self.MAX_ORDERS_PER_WINDOW} in {self.ORDER_FREQ_WINDOW} ticks"
+                    f"{max_orders} in {window_ticks} ticks"
                 ),
                 payload,
             )

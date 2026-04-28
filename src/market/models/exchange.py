@@ -26,6 +26,7 @@ class Exchange:
         self.order_books: Dict[str, OrderBook] = {}
         self.cash_balances: Dict[str, float] = {}
         self.position_records: Dict[str, Dict[str, int]] = {}
+        self.agent_profiles: Dict[str, Dict[str, Any]] = {}
         self.order_records: Dict[str, Order] = {}
         self.trade_records: List[Trade] = []
 
@@ -147,7 +148,11 @@ class Exchange:
         return str(msg["id"])
 
     def register_agent(
-        self, agent_id: str, initial_cash: Optional[float] = None
+        self,
+        agent_id: str,
+        initial_cash: Optional[float] = None,
+        *,
+        agent_type: Optional[str] = None,
     ) -> None:
         if agent_id in self.cash_balances:
             raise ValueError(f"Agent {agent_id} already registered")
@@ -155,6 +160,19 @@ class Exchange:
         cash = initial_cash if initial_cash is not None else self.initial_cash
         self.cash_balances[agent_id] = cash
         self.position_records[agent_id] = {}
+        self.agent_profiles[agent_id] = {
+            "agent_type": agent_type or "unknown",
+        }
+
+    def get_agent_profile(self, agent_id: str) -> Dict[str, Any]:
+        return dict(self.agent_profiles.get(agent_id, {}))
+
+    def get_agent_type(self, agent_id: str) -> str | None:
+        profile = self.agent_profiles.get(agent_id) or {}
+        raw = profile.get("agent_type")
+        if raw in (None, ""):
+            return None
+        return str(raw)
 
     def add_symbol(self, symbol: str) -> None:
         if symbol not in self.order_books:

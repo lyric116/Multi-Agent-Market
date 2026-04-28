@@ -41,6 +41,13 @@ def stub_rows():
     ]
 
 
+def stub_rows_extended():
+    return stub_rows() + [
+        {"date": "2024-01-06", "prices": {"AAPL": {"close": 102.0}}, "factors": {}},
+        {"date": "2024-01-07", "prices": {"AAPL": {"close": 104.0}}, "factors": {}},
+    ]
+
+
 def build_runner(
     tempdir: str,
     *,
@@ -48,14 +55,16 @@ def build_runner(
     enable_risk: bool = True,
     agents: list[AgentSpec] | None = None,
     seed: int = 7,
+    steps: int = 5,
+    data_end: str = "2024-01-05",
 ) -> ExperimentRunner:
     config = ExperimentConfig(
         experiment_name="stubbed_run",
         symbols=["AAPL"],
         data_start="2024-01-01",
-        data_end="2024-01-05",
+        data_end=data_end,
         initial_cash=100_000.0,
-        steps=5,
+        steps=steps,
         random_seed=seed,
         enable_news=enable_news,
         enable_risk=enable_risk,
@@ -131,19 +140,34 @@ class Step12ExperimentRunnerTests(unittest.TestCase):
                 params={"spread_bps": 20.0, "order_size": 5, "target_position": 50},
             ),
             AgentSpec(
-                type="momentum",
-                agent_id="mom-1",
-                params={"lookback_period": 2, "momentum_threshold": 0.0, "order_size": 10},
+                type="random",
+                agent_id="rand-1",
+                params={"trade_prob": 1.0, "max_quantity": 2, "initial_position_per_symbol": 10},
             ),
         ]
+        rows = stub_rows_extended()
         with tempfile.TemporaryDirectory() as tempdir:
-            runner_risk_on = build_runner(tempdir, enable_risk=True, agents=agents, seed=3)
-            runner_risk_off = build_runner(tempdir, enable_risk=False, agents=agents, seed=3)
+            runner_risk_on = build_runner(
+                tempdir,
+                enable_risk=True,
+                agents=agents,
+                seed=3,
+                steps=len(rows),
+                data_end="2024-01-07",
+            )
+            runner_risk_off = build_runner(
+                tempdir,
+                enable_risk=False,
+                agents=agents,
+                seed=3,
+                steps=len(rows),
+                data_end="2024-01-07",
+            )
 
             with patch.object(
                 ExperimentRunner,
                 "_build_data_feed",
-                side_effect=lambda exchange: StubDataFeed(exchange, stub_rows()),
+                side_effect=lambda exchange: StubDataFeed(exchange, rows),
             ):
                 result_on = runner_risk_on.run()
                 result_off = runner_risk_off.run()

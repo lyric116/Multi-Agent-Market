@@ -142,6 +142,7 @@ class Step1OrderSchemaTests(unittest.TestCase):
             self.assertEqual(registered_id, "agent-1")
             self.assertEqual(perf_new["agent_id"], "agent-1")
             self.assertEqual(perf_new, perf_old)
+            self.assertEqual(sim.exchange.get_agent_type("agent-1"), "NoopAgent")
             self.assertEqual(
                 sim.exchange.get_trade_history(agentId="agent-1"),
                 sim.exchange.get_trade_history(agent_id="agent-1"),

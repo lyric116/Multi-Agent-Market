@@ -127,7 +127,7 @@ class Step5RiskGateTests(unittest.TestCase):
         self.assertIn(order.order_id, self.exchange.order_records)
 
     def test_high_frequency_orders_are_rejected(self) -> None:
-        for price in (100.0, 99.5, 99.0, 98.5):
+        for price in (100.0, 99.5, 99.0, 98.5, 98.0):
             self.exchange.submit_order(
                 agent_id="buyer",
                 symbol="AAPL",
@@ -144,10 +144,76 @@ class Step5RiskGateTests(unittest.TestCase):
                 order_type=OrderType.LIMIT,
                 side=OrderSide.BUY,
                 quantity=1,
-                price=98.0,
+                price=97.5,
             )
 
         self.assertIn("下单频率超限", self.rejected[-1]["reason"])
+
+    def test_order_frequency_limit_is_graded_by_agent_type(self) -> None:
+        mm_exchange = Exchange(initial_cash=10_000.0, hub=EventHub())
+        mm_exchange.add_symbol("AAPL")
+        mm_exchange.register_agent("mm-1", agent_type="MarketMakerAgent")
+        mm_exchange.register_agent("mom-1", agent_type="MomentumAgent")
+        mm_exchange.update_price("AAPL", 100.0)
+        mm_risk = RiskAgent(
+            agent_id="risk-mm",
+            exchange=mm_exchange,
+            symbols=["AAPL"],
+            tools=[],
+            hub=mm_exchange.hub,
+        )
+        rejected = []
+        mm_exchange.hub.on(EV_ORDER_REJECT, lambda msg: rejected.append(msg["payload"]))
+
+        buyer_limit = self.risk_agent.resolve_order_frequency_limit("buyer")
+        mm_limit = mm_risk.resolve_order_frequency_limit("mm-1")
+        momentum_limit = mm_risk.resolve_order_frequency_limit("mom-1")
+
+        self.assertEqual(buyer_limit["max_orders"], 5)
+        self.assertEqual(mm_limit["max_orders"], 12)
+        self.assertEqual(momentum_limit["max_orders"], 6)
+
+        for index in range(12):
+            mm_exchange.submit_order(
+                agent_id="mm-1",
+                symbol="AAPL",
+                order_type=OrderType.LIMIT,
+                side=OrderSide.BUY,
+                quantity=1,
+                price=100.0 - index * 0.1,
+            )
+
+        with self.assertRaises(ValueError):
+            mm_exchange.submit_order(
+                agent_id="mm-1",
+                symbol="AAPL",
+                order_type=OrderType.LIMIT,
+                side=OrderSide.BUY,
+                quantity=1,
+                price=98.7,
+            )
+
+        for index in range(6):
+            mm_exchange.submit_order(
+                agent_id="mom-1",
+                symbol="AAPL",
+                order_type=OrderType.LIMIT,
+                side=OrderSide.BUY,
+                quantity=1,
+                price=97.5 - index * 0.1,
+            )
+
+        with self.assertRaises(ValueError):
+            mm_exchange.submit_order(
+                agent_id="mom-1",
+                symbol="AAPL",
+                order_type=OrderType.LIMIT,
+                side=OrderSide.BUY,
+                quantity=1,
+                price=96.8,
+            )
+
+        self.assertIn("下单频率超限", rejected[-1]["reason"])
 
 
 if __name__ == "__main__":
